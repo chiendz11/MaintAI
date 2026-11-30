@@ -1,6 +1,7 @@
 """API baseline chỉ dành cho thử nghiệm local trên loopback."""
 
 import hashlib
+import importlib.util
 import json
 import logging
 import math
@@ -20,8 +21,6 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
-
-import importlib.util
 
 try:
     import onnxruntime as ort
@@ -258,7 +257,7 @@ def _build_fast_predictor(pipeline, model_dir: Path):
                 onnx_probs = _onnx_predict(probe_rows)
                 if np.max(np.abs(onnx_probs - ref_probs)) < 1e-12:
                     return _onnx_predict
-        except Exception:
+        except Exception:  # noqa: BLE001 - optional ONNX accelerator
             LOGGER.warning("Optional ONNX fast path failed verification; checking NumPy path")
 
     if not hasattr(pipeline, "steps") or len(pipeline.steps) < 2:
@@ -321,7 +320,7 @@ def _build_fast_predictor(pipeline, model_dir: Path):
             LOGGER.info("Enabled zero-pandas vectorized ML fast path (max_abs_diff=%.2e)", diff)
             return _numpy_predict
         LOGGER.warning("Vectorized fast path parity diff %.2e >= 1e-12; falling back to pipeline", diff)
-    except Exception:
+    except Exception:  # noqa: BLE001 - optional NumPy accelerator
         LOGGER.warning("Vectorized fast path parity check errored; falling back to pipeline")
     return None
 
@@ -343,7 +342,9 @@ async def lifespan(app):
 
     ML_MODEL.clear()
 
-    if os.environ.get("MAINTAI_LOCAL_ONLY") != "1":
+    if os.environ.get("MAINTAI_LOCAL_ONLY") != "1" and not getattr(
+        app.state, "oidc_configured", False
+    ):
         raise RuntimeError(
             "Local prototype requires MAINTAI_LOCAL_ONLY=1"
         )
@@ -690,3 +691,10 @@ def predict_batch(body: BatchPredictRequest, request: Request):
 
     finally:
         ML_DURATION.observe(perf_counter() - start)
+
+def create_app():
+    if any(key.startswith("ML_OIDC_") for key in os.environ):
+        from authenticated_local import create_oidc_app
+
+        return create_oidc_app(app, os.environ)
+    return app

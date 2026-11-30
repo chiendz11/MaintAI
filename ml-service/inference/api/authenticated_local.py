@@ -4,9 +4,6 @@ import os
 import ssl
 from uuid import uuid4
 
-from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
-
 import local_baseline
 from auth_core import AuthFailure
 from auth_runtime import (
@@ -14,6 +11,8 @@ from auth_runtime import (
     CachedServiceVerifier,
     make_jwks_fetcher,
 )
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 
 
 class AuthenticatedInference:
@@ -172,3 +171,35 @@ def create_app():
     )
 
     return AuthenticatedInference(local_baseline.app, verifier)
+
+def create_oidc_app(app, env):
+    """Enable scoped OAuth access tokens on the standard serving image."""
+    provider = env.get("ML_OIDC_PROVIDER", "keycloak")
+    if provider not in {"keycloak", "cognito"}:
+        raise ValueError("Unsupported ML OIDC provider")
+
+    def required(name):
+        value = env.get(name, "").strip()
+        if not value or value.startswith("REPLACE_WITH_") or "REPLACE_WITH_" in value:
+            raise ValueError(f"Missing deployment configuration: {name}")
+        return value
+
+    audience = env.get("ML_OIDC_AUDIENCE", "").strip() or None
+    if provider == "keycloak" and not audience:
+        raise ValueError("Keycloak inference requires ML_OIDC_AUDIENCE")
+    ca_file = env.get("ML_OIDC_CA_FILE", "").strip() or None
+    tls_context = ssl.create_default_context(cafile=ca_file)
+    verifier = CachedServiceVerifier(
+        issuer=required("ML_OIDC_ISSUER"),
+        audience=audience,
+        roles_claim=None,
+        required_scope=required("ML_OIDC_REQUIRED_SCOPE"),
+        client_id=required("ML_OIDC_CLIENT_ID"),
+        provider=provider,
+        fetch_jwks=make_jwks_fetcher(
+            required("ML_OIDC_JWKS_URL"),
+            tls_verify=tls_context,
+        ),
+    )
+    app.state.oidc_configured = True
+    return AuthenticatedInference(app, verifier)

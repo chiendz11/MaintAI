@@ -318,3 +318,15 @@ def test_mqtt_tls_and_auth_settings_and_transport(tmp_path, runtime_settings):
     assert fake.tls_args["ca_certs"] == "/certs/ca.crt"
     assert fake.auth_args == ("sensor-edge", "mqtt-pass")
     assert transport.host == "broker.example.com"
+
+
+def test_mqtt_telemetry_acl_profile_omits_controller_status(monkeypatch):
+    fake = _FakeMqttClient()
+    monkeypatch.setattr(mqtt, "Client", lambda **_: fake)
+    with MqttTransport("emqx", port=8883, publish_status=False) as transport:
+        result = transport.send(_sample_payload())
+    assert result.outcome == "accepted"
+    assert fake.will is None
+    assert [item[0] for item in fake.published_calls] == [
+        "maintai/v1/site/local/machines/M-001/telemetry",
+    ]

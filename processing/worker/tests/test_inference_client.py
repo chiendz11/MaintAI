@@ -226,3 +226,63 @@ def test_encoded_response_is_rejected_without_consuming_or_decompressing_body(co
     assert result.failure_code == "ML_INVALID_RESPONSE"
     assert result.attempts == 1
     assert stream.reads == 0
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("first_status", [401, 403])
+def test_ml_oauth_uses_bearer_and_only_refreshes_on_401(batch, first_status):
+    from urllib.parse import parse_qs
+
+    from processing.shared.data_quality.machine_registry import OAuthClientCredentials
+
+    tokens = []
+    requests = []
+
+    def handler(request):
+        if request.url.path == "/token":
+            form = parse_qs(request.content.decode())
+            assert form["grant_type"] == ["client_credentials"]
+            assert form["scope"] == ["ml:predict"]
+            token = f"fixture-{len(tokens) + 1}"
+            tokens.append(token)
+            return httpx.Response(200, json={"access_token": token, "expires_in": 120})
+        requests.append(request)
+        assert request.headers["Authorization"] == f"Bearer {tokens[-1]}"
+        assert request.url.path == ("/api/v1/predict/batch" if batch else "/api/v1/predict")
+        if len(requests) == 1:
+            return httpx.Response(first_status)
+        return httpx.Response(
+            200,
+            json={"results": [RESPONSE, {**RESPONSE, "event_id": "evt-2"}]} if batch else RESPONSE,
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = InferenceClient(
+                http,
+                base_url="http://ml-service-mirror:8001",
+                feature_validator=FeatureValidator.from_file(
+                    ROOT / "contracts/v1.3/schemas/features.schema.json",
+                    version="sensor-validator-1.0.0",
+                ),
+                oauth_credentials=OAuthClientCredentials(
+                    "https://keycloak:8443/token", "processing", "fixture-secret", "ml:predict"
+                ),
+            )
+            item = {
+                "event_id": "evt-1",
+                "machine_id": "M-001",
+                "features": FEATURES,
+                "correlation_id": "corr-1",
+            }
+            if batch:
+                return await client.predict_batch([item, {**item, "event_id": "evt-2"}])
+            return [await client.predict(**item)]
+
+    result = asyncio.run(run())
+    if first_status == 401:
+        assert len(tokens) == len(requests) == 2
+        assert all(item.response and item.attempts == 2 for item in result)
+    else:
+        assert len(tokens) == len(requests) == 1
+        assert all(item.failure_code == "ML_AUTH_FAILED" for item in result)

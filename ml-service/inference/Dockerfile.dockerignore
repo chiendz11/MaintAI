@@ -6,3 +6,6 @@
 !ml-service/inference/requirements-serving.txt
 !ml-service/inference/api/
 !ml-service/inference/api/local_baseline.py
+!ml-service/inference/api/auth_core.py
+!ml-service/inference/api/auth_runtime.py
+!ml-service/inference/api/authenticated_local.py

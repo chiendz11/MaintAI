@@ -8,7 +8,6 @@ from urllib.parse import urlsplit
 
 import httpx
 import jwt
-
 from auth_core import AuthFailure, ServiceTokenVerifier
 
 
@@ -28,15 +27,15 @@ def _unique_object(pairs):
 def make_jwks_fetcher(url, *, tls_verify=True):
     """Chỉ dùng URL cấu hình phía server; không đọc URL từ token."""
     parsed = urlsplit(url)
-
     if (
         parsed.scheme != "https"
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.query
         or parsed.fragment
     ):
-        raise ValueError("JWKS URL must use HTTPS without credentials or fragment")
+        raise ValueError("JWKS URL must use HTTPS without credentials, query or fragment")
 
     if tls_verify is False:
         raise ValueError("TLS verification must remain enabled")
@@ -49,34 +48,33 @@ def make_jwks_fetcher(url, *, tls_verify=True):
                 trust_env=False,
                 follow_redirects=False,
                 timeout=1.0,
-            ) as client:
-                async with client.stream(
-                    "GET",
-                    url,
-                    headers={
-                        "Accept": "application/json",
-                        "Accept-Encoding": "identity",
-                    },
-                ) as response:
-                    if response.status_code != 200:
-                        raise ValueError("JWKS endpoint did not return 200")
+            ) as client, client.stream(
+                "GET",
+                url,
+                headers={
+                    "Accept": "application/json",
+                    "Accept-Encoding": "identity",
+                },
+            ) as response:
+                if response.status_code != 200:
+                    raise ValueError("JWKS endpoint did not return 200")
 
-                    encoding = response.headers.get(
-                        "Content-Encoding", "identity"
-                    ).lower()
-                    if encoding != "identity":
-                        raise ValueError("Encoded JWKS response is unsupported")
+                encoding = response.headers.get(
+                    "Content-Encoding", "identity"
+                ).lower()
+                if encoding != "identity":
+                    raise ValueError("Encoded JWKS response is unsupported")
 
-                    body = bytearray()
-                    async for chunk in response.aiter_raw(chunk_size=16384):
-                        body.extend(chunk)
-                        if len(body) > 131072:
-                            raise ValueError("JWKS response exceeds size limit")
+                body = bytearray()
+                async for chunk in response.aiter_raw(chunk_size=16384):
+                    body.extend(chunk)
+                    if len(body) > 131072:
+                        raise ValueError("JWKS response exceeds size limit")
 
-                    return json.loads(
-                        bytes(body),
-                        object_pairs_hook=_unique_object,
-                    )
+                return json.loads(
+                    bytes(body),
+                    object_pairs_hook=_unique_object,
+                )
 
     def fetch():
         # Hàm sync: gọi từ worker thread, không gọi trực tiếp trên event loop.
@@ -93,13 +91,16 @@ class CachedServiceVerifier:
         audience,
         roles_claim,
         fetch_jwks,
+        required_scope=None,
+        client_id=None,
+        provider="keycloak",
         cache_seconds=300,
         clock=time.monotonic,
     ):
         for name, value in {
             "issuer": issuer,
-            "audience": audience,
-            "roles_claim": roles_claim,
+            **({} if provider == "cognito" and required_scope else {"audience": audience}),
+            **({"client_id": client_id} if required_scope else {"roles_claim": roles_claim}),
         }.items():
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Missing auth configuration: {name}")
@@ -110,12 +111,15 @@ class CachedServiceVerifier:
         ):
             raise ValueError("Cache lifetime must be between 1 and 3600 seconds")
         if not callable(fetch_jwks):
-            raise ValueError("Missing JWKS fetcher")
+            raise TypeError("Missing JWKS fetcher")
 
         self._configuration = {
             "issuer": issuer,
             "audience": audience,
             "roles_claim": roles_claim,
+            "required_scope": required_scope,
+            "client_id": client_id,
+            "provider": provider,
         }
         self._fetch = fetch_jwks
         self._clock = clock
@@ -160,7 +164,7 @@ class CachedServiceVerifier:
                     **self._configuration,
                     jwks=document,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - provider failure must fail closed
                 # Không đưa URL, response hoặc token vào exception trả ra ngoài.
                 raise AuthDependencyUnavailable(
                     "JWKS could not be loaded"

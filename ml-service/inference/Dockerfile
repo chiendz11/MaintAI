@@ -16,6 +16,7 @@ RUN python -m pip install --no-cache-dir -r /app/requirements-serving.txt \
     && useradd --uid 10001 --create-home mluser
 
 COPY ml-service/inference/api/local_baseline.py /app/local_baseline.py
+COPY ml-service/inference/api/auth_core.py ml-service/inference/api/auth_runtime.py ml-service/inference/api/authenticated_local.py /app/
 
 COPY ml-service/shared/preprocessing/feature_interactions.py /app/feature_interactions.py
 
@@ -30,4 +31,4 @@ USER mluser
 
 EXPOSE 8001
 
-CMD ["sh", "-c", "exec python -m uvicorn local_baseline:app --host 0.0.0.0 --port 8001 --workers \"${UVICORN_WORKERS:-1}\" --no-proxy-headers"]
+CMD ["sh", "-c", "exec python -m uvicorn local_baseline:create_app --factory --host 0.0.0.0 --port 8001 --workers \"${UVICORN_WORKERS:-1}\" --no-proxy-headers"]

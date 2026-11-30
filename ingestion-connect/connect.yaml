@@ -8,10 +8,17 @@ metrics:
 input:
   mqtt:
     urls:
-      - ${MQTT_URL:tcp://emqx:1883}
+      - ${MQTT_URL:ssl://emqx:8883}
     topics:
       - $share/maintai-ingest/maintai/v1/site/+/machines/+/telemetry
     qos: 1
+    tls:
+      enabled: true
+      skip_cert_verify: false
+      root_cas_file: /certs/mqtt/ca.crt
+      client_certs:
+        - cert_file: /certs/mqtt/tls.crt
+          key_file: /certs/mqtt/tls.key
     client_id: ${POD_NAME:redpanda-connect}
 
 pipeline:
@@ -98,6 +105,13 @@ output:
           kafka_franz:
             seed_brokers:
               - ${KAFKA_BROKERS:kafka:9092}
+            tls:
+              enabled: ${KAFKA_TLS_ENABLED:false}
+              skip_cert_verify: false
+            sasl:
+              - mechanism: ${KAFKA_SASL_MECHANISM:none}
+                username: ${KAFKA_SASL_USERNAME:}
+                password: ${KAFKA_SASL_PASSWORD:}
             topic: ${KAFKA_TOPIC_READINGS:sensor.readings}
             key: ${! json("machine_id") }
             compression: lz4
@@ -109,6 +123,13 @@ output:
           kafka_franz:
             seed_brokers:
               - ${KAFKA_BROKERS:kafka:9092}
+            tls:
+              enabled: ${KAFKA_TLS_ENABLED:false}
+              skip_cert_verify: false
+            sasl:
+              - mechanism: ${KAFKA_SASL_MECHANISM:none}
+                username: ${KAFKA_SASL_USERNAME:}
+                password: ${KAFKA_SASL_PASSWORD:}
             topic: ${KAFKA_TOPIC_REJECTED:sensor.rejected}
             compression: lz4
             idempotent_write: true

@@ -10,7 +10,6 @@ from pathlib import Path
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-
 API = Path(__file__).resolve().parents[1] / "api"
 sys.path.insert(0, str(API))
 
@@ -161,6 +160,31 @@ class TestServiceTokenVerifier(unittest.TestCase):
                 roles_claim="roles",
                 jwks=self.jwks,
             )
+
+    def test_keycloak_requires_matching_client_audience_and_scope(self):
+        self.verifier = ServiceTokenVerifier(
+            issuer="https://issuer.example.invalid", audience="ml-fixture", roles_claim=None,
+            required_scope="ml:predict", client_id="maintai-processing-ml", jwks=self.jwks,
+        )
+        valid = {"azp": "maintai-processing-ml", "scope": "ml:predict"}
+        self.verifier.verify("Bearer " + self.token(changes=valid))
+        self.assert_rejected("Bearer " + self.token(changes={**valid, "scope": "ml:read"}), 403)
+        self.assert_rejected("Bearer " + self.token(changes={**valid, "azp": "other-client"}), 403)
+        self.assert_rejected("Bearer " + self.token(changes={**valid, "aud": "other-api"}), 401)
+
+    def test_cognito_m2m_uses_client_id_and_scope_for_unbound_access_token(self):
+        self.verifier = ServiceTokenVerifier(
+            issuer="https://issuer.example.invalid", audience=None, roles_claim=None,
+            required_scope="https://api.example.invalid/ml:predict",
+            client_id="cognito-fixture", provider="cognito", jwks=self.jwks,
+        )
+        valid = {
+            "client_id": "cognito-fixture", "token_use": "access",
+            "scope": "https://api.example.invalid/ml:predict",
+        }
+        self.verifier.verify("Bearer " + self.token(changes=valid, remove=("aud",)))
+        self.assert_rejected("Bearer " + self.token(changes={**valid, "token_use": "id"}), 401)
+        self.assert_rejected("Bearer " + self.token(changes={**valid, "client_id": "other"}), 403)
 
 
 if __name__ == "__main__":

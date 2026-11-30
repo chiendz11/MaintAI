@@ -57,6 +57,7 @@ class SensorEngine:
             self.client: DeliveryTransport = MqttTransport(
                 settings.mqtt_host,
                 port=settings.mqtt_port,
+                publish_status=settings.mqtt_publish_status,
                 topic_prefix=settings.mqtt_topic_prefix,
                 qos=settings.mqtt_qos,
                 timeout_seconds=settings.timeout_seconds,

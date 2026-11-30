@@ -9,3 +9,6 @@ pandas==3.1.0
 numpy==2.5.4
 scipy==1.18.1
 joblib==1.6.0
+PyJWT==2.15.1
+cryptography==50.0.2
+httpx==0.28.1

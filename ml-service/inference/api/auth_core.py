@@ -21,17 +21,20 @@ class ServiceIdentity:
 class ServiceTokenVerifier:
     """Không tải URL hoặc nhận key do người gọi API cung cấp."""
 
-    def __init__(self, *, issuer, audience, roles_claim, jwks):
+    def __init__(
+        self, *, issuer, audience, roles_claim, jwks,
+        required_scope=None, client_id=None, provider="keycloak",
+    ):
         for name, value in {
             "issuer": issuer,
-            "audience": audience,
-            "roles_claim": roles_claim,
+            **({} if provider == "cognito" and required_scope else {"audience": audience}),
+            **({"client_id": client_id} if required_scope else {"roles_claim": roles_claim}),
         }.items():
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Missing auth configuration: {name}")
 
         if not isinstance(jwks, dict):
-            raise ValueError("Invalid JWKS")
+            raise TypeError("Invalid JWKS")
 
         raw_keys = jwks.get("keys")
         if not isinstance(raw_keys, list) or not 1 <= len(raw_keys) <= 128:
@@ -40,7 +43,7 @@ class ServiceTokenVerifier:
         keys = {}
         for raw in raw_keys:
             if not isinstance(raw, dict):
-                raise ValueError("Invalid JWK")
+                raise TypeError("Invalid JWK")
 
             # Bỏ qua key thuộc thuật toán/mục đích khác.
             if raw.get("kty") != "RSA":
@@ -51,13 +54,12 @@ class ServiceTokenVerifier:
                 continue
 
             operations = raw.get("key_ops")
-            if operations is not None:
-                if (
-                    not isinstance(operations, list)
-                    or any(not isinstance(item, str) for item in operations)
-                    or "verify" not in operations
-                ):
-                    raise ValueError("Invalid JWK operations")
+            if operations is not None and (
+                not isinstance(operations, list)
+                or any(not isinstance(item, str) for item in operations)
+                or "verify" not in operations
+            ):
+                raise ValueError("Invalid JWK operations")
 
             kid = raw.get("kid")
             if not isinstance(kid, str) or not 1 <= len(kid) <= 256:
@@ -85,6 +87,9 @@ class ServiceTokenVerifier:
         self.issuer = issuer
         self.audience = audience
         self.roles_claim = roles_claim
+        self.required_scope = required_scope
+        self.client_id = client_id
+        self.provider = provider
         self._keys = keys
 
     def verify(self, authorization):
@@ -122,7 +127,8 @@ class ServiceTokenVerifier:
                 audience=self.audience,
                 leeway=0,
                 options={
-                    "require": ["exp", "iss", "aud", "sub"],
+                    "require": ["exp", "iss", "sub"] + (["aud"] if self.audience else []),
+                    "verify_aud": bool(self.audience),
                 },
             )
 
@@ -146,6 +152,19 @@ class ServiceTokenVerifier:
 
         except (jwt.PyJWTError, ValueError, TypeError, KeyError, OverflowError):
             raise AuthFailure(401, "UNAUTHORIZED") from None
+
+        if self.required_scope:
+            if self.provider == "cognito" and claims.get("token_use") != "access":
+                raise AuthFailure(401, "UNAUTHORIZED")
+            client_claim = "client_id" if self.provider == "cognito" else "azp"
+            scope = claims.get("scope", "")
+            if (
+                claims.get(client_claim) != self.client_id
+                or not isinstance(scope, str)
+                or self.required_scope not in scope.split()
+            ):
+                raise AuthFailure(403, "FORBIDDEN")
+            return ServiceIdentity(subject=subject)
 
         roles = claims.get(self.roles_claim)
         if (

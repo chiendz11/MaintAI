@@ -16,3 +16,11 @@ dist/
 sensor/data/*.csv
 sensor/output/
 drift-worker/output/
+
+# Local Kubernetes and exported MQTT credentials
+/.kube/
+.local/
+ca.crt
+client.crt
+client.key
+idp-ca.crt
