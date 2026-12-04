@@ -330,3 +330,29 @@ def test_mqtt_telemetry_acl_profile_omits_controller_status(monkeypatch):
     assert [item[0] for item in fake.published_calls] == [
         "maintai/v1/site/local/machines/M-001/telemetry",
     ]
+
+
+def test_mqtt_transport_rejects_publish_while_disconnected_without_buffering():
+    fake = _FakeMqttClient(published=True)
+    transport = MqttTransport(
+        "emqx", port=8883, client=fake, publish_status=False, observe=lambda _: None
+    )
+    fake.on_connect = transport._on_connect
+    fake.on_disconnect = transport._on_disconnect
+    with transport:
+        ok = transport.send(_sample_payload("M-001", 1))
+        assert ok.outcome == "accepted"
+        assert len(fake.published_calls) == 1
+
+        transport._on_disconnect(fake, None, None, 0)
+        res = transport.send(_sample_payload("M-001", 2))
+        assert res.outcome == "failed"
+        assert res.retryable is True
+        assert res.error == "NETWORK_ERROR"
+        # Crucially: paho-mqtt in-memory outbox must NOT buffer while disconnected.
+        assert len(fake.published_calls) == 1
+
+        transport._on_connect(fake, None, None, 0)
+        res2 = transport.send(_sample_payload("M-001", 2))
+        assert res2.outcome == "accepted"
+        assert len(fake.published_calls) == 2

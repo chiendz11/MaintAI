@@ -177,6 +177,8 @@ class MqttTransport:
             if fault == FaultMode.NETWORK_DISCONNECT:
                 raise ConnectionError("Injected MQTT disconnect")
             self._ensure_connected()
+            if not self._connected.is_set():
+                raise ConnectionError("MQTT broker disconnected")
             info = self.client.publish(topic, payload=encoded, qos=self.qos)
             if info.rc != mqtt.MQTT_ERR_SUCCESS:
                 raise ConnectionError(f"MQTT publish failed rc={info.rc}")

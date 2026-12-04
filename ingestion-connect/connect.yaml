@@ -22,6 +22,7 @@ input:
     client_id: ${POD_NAME:redpanda-connect}
 
 pipeline:
+  threads: 1
   processors:
     - bloblang: |
         let raw = content()
@@ -116,6 +117,10 @@ output:
             key: ${! json("machine_id") }
             compression: lz4
             idempotent_write: true
+            max_in_flight: 1
+            batching:
+              count: 64
+              period: 10ms
             metadata:
               include_patterns:
                 - "^(schema_version|message_id|correlation_id|producer_git_sha)$"
@@ -133,6 +138,10 @@ output:
             topic: ${KAFKA_TOPIC_REJECTED:sensor.rejected}
             compression: lz4
             idempotent_write: true
+            max_in_flight: 1
+            batching:
+              count: 64
+              period: 10ms
             metadata:
               include_patterns:
                 - "^(schema_version|message_id|correlation_id|producer_git_sha)$"
