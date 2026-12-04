@@ -91,7 +91,7 @@ export function App({
   useEffect(() => {
     if (session.authenticated && !expired && !machine) return watchAlerts(api);
   }, [api, session.authenticated, expired, machine]);
-  const openAlert = (id: string | null) => {
+  const openAlert = useCallback((id: string | null) => {
     history.pushState(
       null,
       "",
@@ -102,7 +102,7 @@ export function App({
     setAlertRoute(true);
     setAlertId(id);
     window.scrollTo(0, 0);
-  };
+  }, []);
   const connected = useCallback((value: Connection) => setStatus(value), []);
   if (!session.authenticated || expired)
     return (
@@ -247,6 +247,7 @@ export function App({
               config={config}
               back={() => navigate(null)}
               connection={connected}
+              onOpenAlert={openAlert}
             />
           ) : (
             <FleetPage api={api} open={navigate} />

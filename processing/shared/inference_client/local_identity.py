@@ -33,7 +33,10 @@ def create_local_identity(*, bundle, dataset, split, feature_schema, image_refer
     """Return identity and audit evidence, never a production approval."""
     from processing.shared.inference_client.model_identity import validate_model_identity
 
-    if not re.fullmatch(r"maintai-local/ml-service@sha256:[0-9a-f]{64}", image_reference):
+    if not re.fullmatch(
+        r"(?:maintai-local/ml-service|ghcr\.io/chiendz11/maintai-ml-service)@sha256:[0-9a-f]{64}",
+        image_reference,
+    ):
         raise ValueError("A verified local serving OCI manifest digest is required")
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", source_sha):
         raise ValueError("Actual application Git revision is required")

@@ -54,11 +54,10 @@ class _InMemorySyncRedis:
                 cur_status = h.get("processing_status")
                 if (
                     cur_seq is None
-                    or seq_cmp(new_seq, cur_seq) > 0
+                    or (cur_status == "PENDING" and new_status != "PENDING")
                     or (
-                        seq_cmp(new_seq, cur_seq) == 0
-                        and cur_status == "PENDING"
-                        and new_status != "PENDING"
+                        not (cur_status != "PENDING" and new_status == "PENDING")
+                        and seq_cmp(new_seq, cur_seq) > 0
                     )
                 ):
                     h["latest_processing"] = args[8]
@@ -224,6 +223,7 @@ def test_redis_hash_enforces_monotonic_bigint_sequence_and_pipeline_read():
         == 1
     )
     assert bus.update_live("M-001", snap(big, status="PENDING"), {"latest_processing"}) == 0
+    assert bus.update_live("M-001", snap(big + 2, status="PENDING"), {"latest_processing"}) == 0
 
     batch = bus.read_live_many(["M-001", "M-MISS"])
     assert fake.pipeline_batches == 1
@@ -231,6 +231,17 @@ def test_redis_hash_enforces_monotonic_bigint_sequence_and_pipeline_read():
     assert batch["M-001"]["telemetry"]["sequence_number"] == big
     assert batch["M-001"]["latest_processing"]["processing_status"] == "COMPLETED"
     assert batch["M-MISS"] is None
+
+    # Terminal FAILED replaces newer PENDING, and newer PENDING does not overwrite FAILED
+    fake2 = _InMemorySyncRedis()
+    bus2 = BusinessRedisBus(client=fake2)
+    assert bus2.update_live("M-001", snap(big + 20, status="PENDING"), {"latest_processing"}) == 1
+    assert bus2.update_live("M-001", snap(big + 15, status="FAILED"), {"latest_processing"}) == 1
+    assert bus2.update_live("M-001", snap(big + 21, status="PENDING"), {"latest_processing"}) == 0
+    got2 = bus2.read_live_many(["M-001"])["M-001"]
+    assert got2 is not None
+    assert got2["latest_processing"]["processing_status"] == "FAILED"
+    assert got2["latest_processing"]["sequence_number"] == big + 15
 
 
 def test_hub_redis_pubsub_coalescing_fallback_and_non_coalesced_alerts():

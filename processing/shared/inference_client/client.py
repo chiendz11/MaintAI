@@ -18,6 +18,7 @@ from maintai_messaging.contracts import canonical_json, strict_json
 from maintai_messaging.errors import ContractViolation
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from processing.shared.data_quality.machine_registry import OAuthClientCredentials
 from processing.shared.data_quality.validator import FeatureValidator
 
 
@@ -100,6 +101,7 @@ class InferenceClient:
         base_url: str,
         feature_validator: FeatureValidator,
         bearer_token: str | None = None,
+        oauth_credentials: OAuthClientCredentials | None = None,
         local_fixture: bool = False,
         timeout_seconds: float = 2,
         max_response_bytes: int = 65536,
@@ -118,7 +120,9 @@ class InferenceClient:
         loopback = is_loopback(url.host)
         if local_fixture and not loopback:
             raise ValueError("Anonymous ML fixture is loopback-only")
-        if not bearer_token and not local_fixture:
+        if bearer_token is not None and oauth_credentials is not None:
+            raise ValueError("Choose a static bearer token or ML OAuth credentials")
+        if not bearer_token and oauth_credentials is None and not local_fixture:
             raise ValueError("ML service credentials are required")
         if bearer_token is not None and (
             not isinstance(bearer_token, str)
@@ -140,7 +144,14 @@ class InferenceClient:
         self.url = base + "/api/v1/predict"
         self.batch_url = base + "/api/v1/predict/batch"
         self.timeout_seconds, self.max_response_bytes = timeout_seconds, max_response_bytes
+        self.oauth_credentials = oauth_credentials
         self._headers = {"Authorization": f"Bearer {bearer_token}"} if bearer_token else {}
+
+    async def _auth_headers(self, *, force_refresh: bool) -> dict[str, str]:
+        if self.oauth_credentials is None:
+            return self._headers
+        token = await self.oauth_credentials.get_token(self.http, force_refresh=force_refresh)
+        return {"Authorization": f"Bearer {token}"}
 
     @staticmethod
     def _error_code_for_status(status: int) -> str:
@@ -191,23 +202,33 @@ class InferenceClient:
     ) -> PredictionAttempt:
         body = self._validate_single_input(event_id, machine_id, features, correlation_id)
         headers = {
-            **self._headers,
             "X-Correlation-ID": correlation_id,
             "Accept": "application/json",
             "Accept-Encoding": "identity",
         }
+        force_refresh = False
         for attempt in (1, 2):
             try:
                 async with asyncio.timeout(self.timeout_seconds):
+                    try:
+                        auth_headers = await self._auth_headers(force_refresh=force_refresh)
+                    except RuntimeError:
+                        code = "ML_AUTH_FAILED"
+                        if attempt == 1:
+                            continue
+                        return PredictionAttempt(None, code, attempt)
                     async with self.http.stream(
                         "POST",
                         self.url,
                         json=body,
-                        headers=headers,
+                        headers={**headers, **auth_headers},
                         timeout=self.timeout_seconds,
                         follow_redirects=False,
                     ) as response:
                         status = response.status_code
+                        if status == 401 and attempt == 1 and self.oauth_credentials is not None:
+                            force_refresh = True
+                            continue
                         if status != 200:
                             if status in {500, 502, 503, 504}:
                                 if attempt == 1:
@@ -266,24 +287,34 @@ class InferenceClient:
             for item in chunk
         ]
         headers = {
-            **self._headers,
             "X-Correlation-ID": chunk[0]["correlation_id"],
             "Accept": "application/json",
             "Accept-Encoding": "identity",
         }
         max_bytes = self.max_response_bytes * len(chunk)
+        force_refresh = False
         for attempt in (1, 2):
             try:
                 async with asyncio.timeout(self.timeout_seconds):
+                    try:
+                        auth_headers = await self._auth_headers(force_refresh=force_refresh)
+                    except RuntimeError:
+                        code = "ML_AUTH_FAILED"
+                        if attempt == 1:
+                            continue
+                        return [PredictionAttempt(None, code, attempt)] * len(chunk)
                     async with self.http.stream(
                         "POST",
                         self.batch_url,
                         json={"items": bodies},
-                        headers=headers,
+                        headers={**headers, **auth_headers},
                         timeout=self.timeout_seconds,
                         follow_redirects=False,
                     ) as response:
                         status = response.status_code
+                        if status == 401 and attempt == 1 and self.oauth_credentials is not None:
+                            force_refresh = True
+                            continue
                         if status in {404, 405}:
                             return [
                                 await self.predict(

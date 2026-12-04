@@ -18,6 +18,15 @@ def test_redpanda_connect_pipeline_matches_kafka_contracts():
     config = yaml.safe_load(CONNECT_CONFIG.read_text(encoding="utf-8"))
     mqtt_cfg = config["input"]["mqtt"]
     assert mqtt_cfg["qos"] == 1
+    assert mqtt_cfg["urls"] == ["${MQTT_URL:ssl://emqx:8883}"]
+    assert mqtt_cfg["tls"] == {
+        "enabled": True,
+        "skip_cert_verify": False,
+        "root_cas_file": "/certs/mqtt/ca.crt",
+        "client_certs": [
+            {"cert_file": "/certs/mqtt/tls.crt", "key_file": "/certs/mqtt/tls.key"}
+        ],
+    }
     assert any(topic.startswith("$share/") for topic in mqtt_cfg["topics"])
 
     bloblang = config["pipeline"]["processors"][0]["bloblang"]

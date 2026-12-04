@@ -170,8 +170,28 @@ function mergeAxis<T extends Telemetry | Prediction | Processing>(
   authoritative = false,
 ): T | null {
   if (!incoming) return current;
-  if (!current || incoming.sequence_number > current.sequence_number)
-    return incoming;
+  if (!current) return incoming;
+  if (key === "latest_processing") {
+    const old = current as Processing,
+      next = incoming as Processing;
+    if (
+      incoming.sequence_number === current.sequence_number &&
+      (source(incoming) !== source(current) ||
+        incoming.stream_epoch !== current.stream_epoch)
+    )
+      throw new Error("Source identity conflict; REST resync required");
+    if (!terminal(old) && terminal(next)) return incoming;
+    if (terminal(old) && !terminal(next)) return current;
+    if (incoming.sequence_number > current.sequence_number) return incoming;
+    if (incoming.sequence_number < current.sequence_number) return current;
+    // Same-cursor retry states have no revision token. Only a fresh REST
+    // snapshot can settle the ambiguity; never rank them or sort timestamps.
+    if (authoritative && !terminal(old) && !terminal(next)) return incoming;
+    if (identity(old) !== identity(next))
+      throw new Error("Processing conflict; REST resync required");
+    return current;
+  }
+  if (incoming.sequence_number > current.sequence_number) return incoming;
   if (incoming.sequence_number < current.sequence_number) return current;
   if (
     source(incoming) !== source(current) ||
@@ -187,16 +207,6 @@ function mergeAxis<T extends Telemetry | Prediction | Processing>(
     if (next.validation_status === "UNVERIFIED") return current;
     if (old.validation_status !== next.validation_status)
       throw new Error("Validation conflict");
-  } else if (key === "latest_processing") {
-    const old = current as Processing,
-      next = incoming as Processing;
-    if (terminal(old) && !terminal(next)) return current;
-    if (!terminal(old) && terminal(next)) return incoming;
-    // Same-cursor retry states have no revision token. Only a fresh REST
-    // snapshot can settle the ambiguity; never rank them or sort timestamps.
-    if (authoritative && !terminal(old) && !terminal(next)) return incoming;
-    if (identity(old) !== identity(next))
-      throw new Error("Processing conflict; REST resync required");
   } else if (identity(current) !== identity(incoming))
     throw new Error("Prediction conflict");
   return current;

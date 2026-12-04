@@ -265,6 +265,8 @@ def test_late_terminal_conflict_cannot_replace_prediction_after_status_advances(
     deliver(db, projector, event("completed", 9))
     deliver(db, projector, event("invalid", 12))
     deliver(db, projector, event("sensor-reading", 13))
+    assert snapshot(db)["latest_processing"]["sequence_number"] == 12
+    deliver(db, projector, event("unavailable", 13), 3)
     with pytest.raises(IdentityConflict):
         deliver(db, projector, event("completed", 12), 4)
     assert snapshot(db)["latest_valid_prediction"]["sequence_number"] == 9

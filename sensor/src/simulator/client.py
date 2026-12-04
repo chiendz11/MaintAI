@@ -69,6 +69,7 @@ class MqttTransport:
         qos: Literal[1] = 1,
         timeout_seconds: float = 5.0,
         tls_enabled: bool = False,
+        publish_status: bool = True,
         ca_certs: str | None = None,
         certfile: str | None = None,
         keyfile: str | None = None,
@@ -80,7 +81,7 @@ class MqttTransport:
         self.host = host
         self.port = port
         self.topic_prefix = topic_prefix.rstrip("/")
-        self.status_topic = f"{self.topic_prefix}/controller/status"
+        self.status_topic = f"{self.topic_prefix}/controller/status" if publish_status else None
         self.qos = qos
         self.timeout_seconds = timeout_seconds
         self.observe = observe
@@ -94,7 +95,8 @@ class MqttTransport:
                 client_id=f"maintai-sensor-{uuid4().hex[:8]}",
                 protocol=mqtt.MQTTv311,
             )
-            cli.will_set(self.status_topic, payload=b"OFFLINE", qos=self.qos, retain=True)
+            if self.status_topic is not None:
+                cli.will_set(self.status_topic, payload=b"OFFLINE", qos=self.qos, retain=True)
             cli.reconnect_delay_set(min_delay=1, max_delay=10)
             cli.on_connect = self._on_connect
             cli.on_disconnect = self._on_disconnect
@@ -115,10 +117,11 @@ class MqttTransport:
     def _on_connect(self, client, _userdata, _flags, reason_code, _properties=None):
         if reason_code == 0 or getattr(reason_code, "value", reason_code) == 0:
             self._connected.set()
-            try:
-                client.publish(self.status_topic, payload=b"ONLINE", qos=self.qos, retain=True)
-            except Exception:
-                pass
+            if self.status_topic is not None:
+                try:
+                    client.publish(self.status_topic, payload=b"ONLINE", qos=self.qos, retain=True)
+                except Exception:
+                    pass
 
     def _on_disconnect(self, _client, _userdata, _disconnect_flags, _reason_code, _properties=None):
         self._connected.clear()
@@ -141,13 +144,14 @@ class MqttTransport:
         with self._lock:
             self._closed = True
             if self._started:
-                try:
-                    info = self.client.publish(
-                        self.status_topic, payload=b"OFFLINE", qos=self.qos, retain=True
-                    )
-                    info.wait_for_publish(timeout=1.0)
-                except Exception:
-                    pass
+                if self.status_topic is not None:
+                    try:
+                        info = self.client.publish(
+                            self.status_topic, payload=b"OFFLINE", qos=self.qos, retain=True
+                        )
+                        info.wait_for_publish(timeout=1.0)
+                    except Exception:
+                        pass
                 try:
                     self.client.disconnect()
                 finally:
@@ -173,6 +177,8 @@ class MqttTransport:
             if fault == FaultMode.NETWORK_DISCONNECT:
                 raise ConnectionError("Injected MQTT disconnect")
             self._ensure_connected()
+            if not self._connected.is_set():
+                raise ConnectionError("MQTT broker disconnected")
             info = self.client.publish(topic, payload=encoded, qos=self.qos)
             if info.rc != mqtt.MQTT_ERR_SUCCESS:
                 raise ConnectionError(f"MQTT publish failed rc={info.rc}")

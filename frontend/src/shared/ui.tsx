@@ -1,13 +1,25 @@
 import type { ReactNode } from "react";
 
 export function Badge({ value }: { value: string }) {
-  const tone = ["NORMAL", "VALID", "FRESH", "CONNECTED", "COMPLETED"].includes(
-    value,
-  )
+  const tone = [
+    "NORMAL",
+    "VALID",
+    "FRESH",
+    "CONNECTED",
+    "COMPLETED",
+    "STABLE",
+  ].includes(value)
     ? "good"
-    : ["INVALID", "FAILED", "CRITICAL", "OFFLINE"].includes(value)
+    : ["INVALID", "FAILED", "CRITICAL", "OFFLINE", "ERROR"].includes(value)
       ? "bad"
-      : ["WATCH", "HIGH", "DELAYED", "STALE", "RECONNECTING"].includes(value)
+      : [
+            "WATCH",
+            "HIGH",
+            "WARNING",
+            "DELAYED",
+            "STALE",
+            "RECONNECTING",
+          ].includes(value)
         ? "warn"
         : "neutral";
   return (

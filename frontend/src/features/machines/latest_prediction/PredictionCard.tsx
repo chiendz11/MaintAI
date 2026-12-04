@@ -2,6 +2,24 @@ import type { Prediction, Telemetry } from "../../../types/live";
 import { freshness } from "../../../realtime/freshness";
 import { age, Badge, date, Empty, Panel, Source } from "../../../shared/ui";
 
+export const PREDICTION_LAG_GRACE_MS = 2000;
+
+export function isHistoricalPrediction(
+  value: Prediction | null,
+  telemetry: Telemetry | null,
+): boolean {
+  if (!value || !telemetry || value.source_event_id === telemetry.event_id) {
+    return false;
+  }
+  if (telemetry.validation_status === "INVALID") {
+    return true;
+  }
+  const lagMs =
+    Date.parse(telemetry.server_accepted_at) -
+    Date.parse(value.source_server_accepted_at);
+  return Number.isFinite(lagMs) && lagMs > PREDICTION_LAG_GRACE_MS;
+}
+
 export function PredictionCard({
   value,
   telemetry,
@@ -15,8 +33,7 @@ export function PredictionCard({
   freshMs: number;
   staleMs: number;
 }) {
-  const historical =
-    !!value && !!telemetry && value.source_event_id !== telemetry.event_id;
+  const historical = isHistoricalPrediction(value, telemetry);
   return (
     <Panel
       title="Latest Valid Prediction"

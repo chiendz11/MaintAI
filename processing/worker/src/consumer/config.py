@@ -75,6 +75,8 @@ class WorkerSettings:
     health_host: str = "127.0.0.1"
     registry_token: str | None = field(default=None, repr=False)
     registry_oauth: OAuthClientCredentials | None = field(default=None, repr=False)
+    ml_oauth: OAuthClientCredentials | None = field(default=None, repr=False)
+    ml_oauth_ca_file: str | None = None
     execution_mode: str = "serial"
     keyed_limits: KeyedSettings = field(default_factory=KeyedSettings)
 
@@ -115,6 +117,26 @@ class WorkerSettings:
             client_secret=client_secret,
             scope=scope,
         )
+
+    @staticmethod
+    def _read_ml_oauth(env) -> OAuthClientCredentials | None:
+        prefix = "PROCESSING_ML_OAUTH_"
+        keys = ("TOKEN_URL", "CLIENT_ID", "SECRET_FILE", "SCOPE")
+        token_url, client_id, secret_file, scope = (
+            env.get(prefix + key, "").strip() for key in keys
+        )
+        if not any((token_url, client_id, secret_file, scope, env.get(prefix + "CA_FILE"))):
+            return None
+        if not all((token_url, client_id, secret_file, scope)):
+            raise ValueError("Incomplete PROCESSING_ML_OAUTH_* configuration")
+        url = urlparse(token_url)
+        if url.scheme != "https" and not (url.scheme == "http" and loopback(url.hostname)):
+            raise ValueError("ML OAuth requires HTTPS or a local fixture token endpoint")
+        try:
+            client_secret = Path(secret_file).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError) as exc:
+            raise ValueError("ML OAuth client secret file could not be read") from exc
+        return OAuthClientCredentials(token_url, client_id, client_secret, scope)
 
     @classmethod
     def from_env(cls, env=None):
@@ -188,6 +210,8 @@ class WorkerSettings:
             health_host=probe_host(env),
             registry_token=env.get("BUSINESS_BEARER_TOKEN"),
             registry_oauth=registry_oauth,
+            ml_oauth=cls._read_ml_oauth(env),
+            ml_oauth_ca_file=env.get("PROCESSING_ML_OAUTH_CA_FILE") or None,
             execution_mode=mode,
             keyed_limits=KeyedSettings.from_env(env),
         )

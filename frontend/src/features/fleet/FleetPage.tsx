@@ -14,6 +14,20 @@ import { Badge, date, ErrorNotice } from "../../shared/ui";
 
 type SortMode = "default" | "fallback";
 
+export const FLEET_POLL_INTERVAL_MS = 10_000;
+
+export function startFleetPolling(
+  onTick: () => void,
+  intervalMs = FLEET_POLL_INTERVAL_MS,
+  getVisibility: () => DocumentVisibilityState | undefined = () =>
+    typeof document !== "undefined" ? document.visibilityState : "visible",
+): () => void {
+  const timer = setInterval(() => {
+    if (getVisibility() === "visible") onTick();
+  }, intervalMs);
+  return () => clearInterval(timer);
+}
+
 const PHYSICAL_RANK: Record<PhysicalStatus, number> = {
   CRITICAL: 3,
   WARNING: 2,
@@ -82,6 +96,30 @@ export function FleetPage({
       });
     return () => request.abort();
   }, [api, state, offset, revision, alertRevision]);
+
+  useEffect(() => {
+    let activePoll: AbortController | null = null;
+    const stopPolling = startFleetPolling(() => {
+      activePoll?.abort();
+      const poll = new AbortController();
+      activePoll = poll;
+      api
+        .fleet(state, offset, poll.signal)
+        .then((value) => {
+          if (!poll.signal.aborted) {
+            setError(null);
+            setPage(value);
+          }
+        })
+        .catch(() => {
+          /* Silent background refresh keeps the last rendered snapshot intact. */
+        });
+    });
+    return () => {
+      stopPolling();
+      activePoll?.abort();
+    };
+  }, [api, state, offset]);
 
   const degradedCount = useMemo(() => {
     void fleetTick;

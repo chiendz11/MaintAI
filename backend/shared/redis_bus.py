@@ -54,11 +54,13 @@ if ARGV[6] == '1' then
   local apply = false
   if not cur_seq then
     apply = true
+  elseif cur_status == 'PENDING' and new_status ~= 'PENDING' then
+    apply = true
+  elseif cur_status ~= 'PENDING' and new_status == 'PENDING' then
+    apply = false
   else
     local cmp = seq_cmp(new_seq, cur_seq)
     if cmp > 0 then
-      apply = true
-    elseif cmp == 0 and cur_status == 'PENDING' and new_status ~= 'PENDING' then
       apply = true
     end
   end

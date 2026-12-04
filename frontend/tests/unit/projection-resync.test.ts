@@ -1,7 +1,15 @@
-import { expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 import { BusinessApi } from "../../src/api/client";
+import {
+  ActiveAlertsSummary,
+  MlFailureBanner,
+} from "../../src/features/machines/detail/MachinePage";
+import { ProcessingCard } from "../../src/features/machines/processing_status/ProcessingCard";
+import { emptyLive, mergeLive } from "../../src/realtime/reducers";
 import { watchMachine } from "../../src/realtime/sse";
-import type { LiveSnapshot } from "../../src/types/live";
+import type { LiveSnapshot, Processing } from "../../src/types/live";
 
 function snapshot(sequence: number | null): LiveSnapshot {
   return {
@@ -180,4 +188,134 @@ it("resync and a reconnect replace old generation cursors with a REST snapshot",
     await vi.advanceTimersByTimeAsync(1);
     vi.useRealTimers();
   }
+});
+
+function makeProcessing(
+  seq: bigint,
+  status: Processing["processing_status"],
+  failureCode: string | null = null,
+): Processing {
+  return {
+    source_event_id: `e-${seq}`,
+    stream_epoch: "fixture",
+    sequence_number: seq,
+    processing_status: status,
+    validation_status: status === "PENDING" ? null : "VALID",
+    updated_at: "2026-12-03T00:00:00Z",
+    failure_code: failureCode,
+  };
+}
+
+describe("latest_processing failover transitions and MachinePage banner", () => {
+  it("replaces newer PENDING with older FAILED, rejects later PENDING regression, and recovers on COMPLETED", () => {
+    const base = {
+      ...snapshot(102),
+      latest_processing: makeProcessing(102n, "PENDING"),
+    };
+    const afterFailed = mergeLive(base, {
+      schema_version: "1.0.0",
+      type: "processing.status_changed",
+      machine_id: "M-001",
+      occurred_at: "2026-12-03T00:00:03Z",
+      data: makeProcessing(101n, "FAILED", "ML_CONNECTION_FAILED"),
+    });
+    expect(afterFailed.latest_processing?.processing_status).toBe("FAILED");
+    expect(afterFailed.latest_processing?.sequence_number).toBe(101n);
+    expect(afterFailed.latest_processing?.failure_code).toBe(
+      "ML_CONNECTION_FAILED",
+    );
+
+    const afterNewerPending = mergeLive(afterFailed, {
+      ...snapshot(103),
+      latest_processing: makeProcessing(103n, "PENDING"),
+    });
+    expect(afterNewerPending.telemetry?.sequence_number).toBe(103n);
+    expect(afterNewerPending.latest_processing?.processing_status).toBe(
+      "FAILED",
+    );
+    expect(afterNewerPending.latest_processing?.sequence_number).toBe(101n);
+
+    expect(() =>
+      mergeLive(base, {
+        ...emptyLive("M-001"),
+        latest_processing: {
+          ...makeProcessing(102n, "FAILED", "ML_CONNECTION_FAILED"),
+          source_event_id: "different-event",
+        },
+      }),
+    ).toThrow(/Source identity conflict; REST resync required/);
+
+    const recovered = mergeLive(afterNewerPending, {
+      schema_version: "1.0.0",
+      type: "processing.status_changed",
+      machine_id: "M-001",
+      occurred_at: "2026-12-03T00:00:05Z",
+      data: makeProcessing(103n, "COMPLETED"),
+    });
+    expect(recovered.latest_processing?.processing_status).toBe("COMPLETED");
+    expect(recovered.latest_processing?.sequence_number).toBe(103n);
+  });
+
+  it("renders ML failure banner on FAILED and hides it on COMPLETED", () => {
+    const failedProc = makeProcessing(101n, "FAILED", "ML_CONNECTION_FAILED");
+    const bannerHtml = renderToStaticMarkup(
+      createElement(MlFailureBanner, { processing: failedProc }),
+    );
+    expect(bannerHtml).toContain("Dịch vụ dự đoán ML tạm gián đoạn");
+    expect(bannerHtml).toContain("ML_CONNECTION_FAILED");
+    expect(bannerHtml).toContain("Fail-Closed");
+
+    const completedHtml = renderToStaticMarkup(
+      createElement(MlFailureBanner, {
+        processing: makeProcessing(103n, "COMPLETED"),
+      }),
+    );
+    expect(completedHtml).toBe("");
+
+    const cardHtml = renderToStaticMarkup(
+      createElement(ProcessingCard, { value: failedProc }),
+    );
+    expect(cardHtml).toContain("Inference unavailable · ML_CONNECTION_FAILED");
+    expect(cardHtml).toContain("FAILED");
+  });
+
+  it("navigates straight to alert detail for 1 active alert and /alerts for >1", () => {
+    const singleHandler = vi.fn();
+    const singleEl = ActiveAlertsSummary({
+      detail: {
+        machine_id: "M-001",
+        display_name: "M-001",
+        state: "CRITICAL",
+        data_status: "VALID",
+        last_seen_at: "2026-12-03T00:00:00Z",
+        latest_sensor: null,
+        latest_prediction: null,
+        active_alerts: ["alt_only_one"],
+      },
+      metadataError: false,
+      onOpenAlert: singleHandler,
+    });
+    expect(renderToStaticMarkup(singleEl)).toContain("1 active alert");
+    singleEl.props.onClick();
+    expect(singleHandler).toHaveBeenCalledWith("alt_only_one");
+
+    const multiHandler = vi.fn();
+    const multiEl = ActiveAlertsSummary({
+      detail: {
+        machine_id: "M-001",
+        display_name: "M-001",
+        state: "CRITICAL",
+        data_status: "VALID",
+        last_seen_at: "2026-12-03T00:00:00Z",
+        latest_sensor: null,
+        latest_prediction: null,
+        active_alerts: ["alt_1", "alt_2"],
+      },
+      metadataError: false,
+      onOpenAlert: multiHandler,
+    });
+    expect(renderToStaticMarkup(multiEl)).toContain("2 active alerts");
+    multiEl.props.onClick();
+    expect(multiHandler).toHaveBeenCalledWith(null);
+  });
 });

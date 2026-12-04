@@ -90,6 +90,7 @@ class RuntimeSettings(SimulatorConfig):
     mqtt_port: int = Field(default=1883, ge=1, le=65535)
     mqtt_topic_prefix: str = "maintai/v1/site/local/machines"
     mqtt_qos: Literal[1] = 1
+    mqtt_publish_status: bool = True
     mqtt_tls_enabled: bool = False
     mqtt_ca_certs: Path | None = None
     mqtt_certfile: Path | None = None

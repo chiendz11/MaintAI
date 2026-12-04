@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import signal
+import ssl
 import sys
 import threading
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -53,7 +54,10 @@ async def run_worker(settings, stop, *, max_records=None):
         monitoring = asyncio.create_task(
             monitor_dependencies(observer, settings.kafka, settings.database_url, stop)
         )
-        async with httpx.AsyncClient(trust_env=False) as http:
+        tls = ssl.create_default_context()
+        if settings.ml_oauth_ca_file:
+            tls.load_verify_locations(cafile=settings.ml_oauth_ca_file)
+        async with httpx.AsyncClient(trust_env=False, verify=tls) as http:
             registry = HTTPMachineRegistry(
                 http,
                 base_url=settings.business_url,
@@ -67,7 +71,8 @@ async def run_worker(settings, stop, *, max_records=None):
                 http,
                 base_url=settings.ml_url,
                 feature_validator=settings.validator,
-                local_fixture=True,
+                oauth_credentials=settings.ml_oauth,
+                local_fixture=settings.ml_oauth is None,
             )
             loop = asyncio.get_running_loop()
 
