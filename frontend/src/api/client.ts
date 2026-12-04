@@ -336,7 +336,10 @@ export class BusinessApi implements MachineApi, AlertApi {
     const combined = AbortSignal.any([signal, idle.signal]);
     try {
       touch();
-      const response = await this.response("/events/stream", combined);
+      const response = await this.response(
+        "/events/stream?scope=alerts",
+        combined,
+      );
       if (
         !response.body ||
         !response.headers.get("Content-Type")?.startsWith("text/event-stream")

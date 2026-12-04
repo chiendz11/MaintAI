@@ -59,11 +59,16 @@ class SSESettings:
 class Subscription:
     machines: dict
     expires_at: float
+    alert_machines: dict = field(default_factory=dict)
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=512))
     hashes: dict = field(default_factory=dict)
     pending: int = 0
     closed: bool = False
     connected: bool = False
+
+    def __post_init__(self):
+        if not self.alert_machines and self.machines:
+            self.alert_machines = dict(self.machines)
 
 
 def snapshot_events(snapshot):
@@ -100,7 +105,7 @@ class NotificationHub:
         self.repository, self.dsn = repository, dsn
         self.settings, self.metrics = settings or SSESettings(), metrics
         self.ready = False
-        self.subscriptions, self.dirty, self.tasks = set(), {}, []
+        self.subscriptions, self.dirty, self.last_flushed, self.tasks = set(), {}, {}, []
         self.pending_bytes = 0
         self.stopping = asyncio.Event()
         self.connection = None
@@ -123,14 +128,21 @@ class NotificationHub:
             except Exception:
                 logging.getLogger("maintai.business.sse").warning("SSE metric update failed")
 
-    def subscribe(self, machines, *, expires_at):
+    def subscribe(self, machines, *, expires_at, scope="machine"):
+        if scope not in {"machine", "alerts"}:
+            raise ValueError("Invalid SSE subscription scope")
         if not self.ready:
             raise RegistryFailure(503, "DEPENDENCY_UNAVAILABLE")
         if expires_at is None or expires_at <= time.time():
             raise RegistryFailure(401, "UNAUTHORIZED")
         if len(self.subscriptions) >= self.settings.max_connections:
             raise RegistryFailure(429, "RATE_LIMITED")
-        value = Subscription({machine_key(machine): machine for machine in machines}, expires_at)
+        scoped = {machine_key(machine): machine for machine in machines}
+        value = Subscription(
+            {} if scope == "alerts" else scoped,
+            expires_at,
+            alert_machines=scoped,
+        )
         self.subscriptions.add(value)
         return value
 
@@ -144,6 +156,10 @@ class NotificationHub:
             return
         subscription.closed = True
         self.subscriptions.discard(subscription)
+        for key in subscription.machines:
+            if not any(key in active.machines for active in self.subscriptions):
+                self.last_flushed.pop(key, None)
+                self.dirty.pop(key, None)
         self.pending_bytes -= subscription.pending
         subscription.pending = 0
         while not subscription.queue.empty():
@@ -156,6 +172,7 @@ class NotificationHub:
         for subscription in tuple(self.subscriptions):
             self.unsubscribe(subscription)
         self.dirty.clear()
+        self.last_flushed.clear()
         self.alert_hints.clear()
         self.m7_hints.clear()
         self._metric("sse_resync", reason)
@@ -165,16 +182,22 @@ class NotificationHub:
             if len(self.dirty) >= 4096 and key not in self.dirty:
                 self.disconnect_all("GAP")
                 return
-            self.dirty.setdefault(key, time.monotonic() + self.settings.coalesce_seconds)
+            now = time.monotonic()
+            last = self.last_flushed.get(key)
+            deadline = now if last is None else max(now, last + self.settings.coalesce_seconds)
+            self.dirty.setdefault(key, deadline)
 
     async def flush(self):
-        due = [key for key, deadline in self.dirty.items() if deadline <= time.monotonic()]
+        now = time.monotonic()
+        due = [key for key, deadline in self.dirty.items() if deadline <= now]
         due_entries = []
         for key in due:
             self.dirty.pop(key, None)
             targets = [s for s in self.subscriptions if key in s.machines and not s.closed]
             if not targets:
+                self.last_flushed.pop(key, None)
                 continue
+            self.last_flushed[key] = time.monotonic()
             due_entries.append((key, targets, targets[0].machines[key]))
         if not due_entries:
             return
@@ -295,7 +318,7 @@ class NotificationHub:
 
     def invalidate_alert(self, payload):
         key, identifier = parse_alert_hint(payload)
-        if not any(key in s.machines for s in self.subscriptions):
+        if not any(key in s.alert_machines for s in self.subscriptions):
             return
         if len(self.alert_hints) >= 128:
             self.disconnect_all("GAP")
@@ -308,10 +331,10 @@ class NotificationHub:
             if not self.alert_hints:
                 break
             key, identifier = self.alert_hints.popleft()
-            targets = [s for s in self.subscriptions if key in s.machines and not s.closed]
+            targets = [s for s in self.subscriptions if key in s.alert_machines and not s.closed]
             if not targets:
                 continue
-            machine = targets[0].machines[key]
+            machine = targets[0].alert_machines[key]
             try:
                 value = await asyncio.wait_for(
                     asyncio.to_thread(self.alert_repository.notification, identifier, machine), 3
@@ -363,7 +386,7 @@ class NotificationHub:
             targets = [
                 s
                 for s in self.subscriptions
-                if not s.closed and (key == "0" * 64 or key in s.machines)
+                if not s.closed and (key == "0" * 64 or key in s.alert_machines)
             ]
             if not targets:
                 continue

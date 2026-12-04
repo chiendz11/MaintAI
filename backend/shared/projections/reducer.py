@@ -39,16 +39,23 @@ def reduce_projection(previous, event, *, source_validation):
 
     def put(table, value, *, pending=False, metadata=None):
         old = rows[table]
-        if old and old["sequence_number"] > sequence:
-            return False
-        if old and old["sequence_number"] == sequence:
-            value_before = json.loads(bytes(old["snapshot"]))
-            if pending:
+        old_is_pending = (
+            table == "latest_processing"
+            and old is not None
+            and json.loads(bytes(old["snapshot"]))["processing_status"] == "PENDING"
+        )
+        if old is not None:
+            if table == "latest_processing" and pending and not old_is_pending:
                 return False
-            if table != "latest_processing" or value_before["processing_status"] != "PENDING":
-                if old["identity_sha256"] != event.identity_sha256:
-                    raise IdentityConflict("Projection has contradictory immutable content")
-                return False
+            if not (table == "latest_processing" and not pending and old_is_pending):
+                if old["sequence_number"] > sequence:
+                    return False
+                if old["sequence_number"] == sequence:
+                    if pending:
+                        return False
+                    if old["identity_sha256"] != event.identity_sha256:
+                        raise IdentityConflict("Projection has contradictory immutable content")
+                    return False
         rows[table] = {
             "machine_id": event.key,
             **source,

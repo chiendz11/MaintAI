@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import type { MachineApi } from "../../../api/client";
 import type { ProcessingRecord, RawRecord } from "../../../types/history";
-import type { MachineDetail, Telemetry } from "../../../types/live";
+import type { MachineDetail, Processing, Telemetry } from "../../../types/live";
 import { emptyLive } from "../../../realtime/reducers";
 import { watchMachine, type Connection } from "../../../realtime/sse";
 import { freshness } from "../../../realtime/freshness";
@@ -19,7 +19,93 @@ import {
   HistoryPanel,
 } from "./HistoryPanel";
 
-const MAX_LIVE_BUFFER = 60;
+export const LIVE_WINDOW_MS = 60_000;
+export const MAX_LIVE_BUFFER = 120;
+
+export function updateLiveBuffer(
+  prev: Telemetry[],
+  incoming: Telemetry,
+): Telemetry[] {
+  const filtered = prev.filter((item) => item.event_id !== incoming.event_id);
+  const sorted = [...filtered, incoming].sort(
+    (a, b) =>
+      Date.parse(a.received_at || a.server_accepted_at) -
+      Date.parse(b.received_at || b.server_accepted_at),
+  );
+  if (sorted.length === 0) return sorted;
+  const newest = sorted[sorted.length - 1];
+  const latestTs = Date.parse(newest.received_at || newest.server_accepted_at);
+  const windowed = Number.isFinite(latestTs)
+    ? sorted.filter((item) => {
+        const ts = Date.parse(item.received_at || item.server_accepted_at);
+        return !Number.isFinite(ts) || latestTs - ts <= LIVE_WINDOW_MS;
+      })
+    : sorted;
+  return windowed.slice(-MAX_LIVE_BUFFER);
+}
+
+export function ActiveAlertsSummary({
+  detail,
+  metadataError,
+  onOpenAlert,
+}: {
+  detail: MachineDetail | null;
+  metadataError: boolean;
+  onOpenAlert?: (id: string | null) => void;
+}) {
+  if (!detail) {
+    return (
+      <span>
+        {metadataError
+          ? "Thông tin bổ sung chưa khả dụng"
+          : "Đang tải thông tin bổ sung…"}
+      </span>
+    );
+  }
+  const label =
+    detail.active_alerts.length === 1
+      ? "1 active alert"
+      : `${detail.active_alerts.length} active alerts`;
+  if (detail.active_alerts.length > 0 && onOpenAlert) {
+    return (
+      <button
+        type="button"
+        className="active-alerts-button"
+        onClick={() =>
+          onOpenAlert(
+            detail.active_alerts.length === 1 ? detail.active_alerts[0] : null,
+          )
+        }
+      >
+        {label}
+      </button>
+    );
+  }
+  return <span>{label}</span>;
+}
+
+export function MlFailureBanner({
+  processing,
+}: {
+  processing: Processing | null;
+}) {
+  if (processing?.processing_status !== "FAILED") return null;
+  return (
+    <div className="notice error ml-failure-banner" role="alert">
+      <div>
+        <strong>
+          Dịch vụ dự đoán ML tạm gián đoạn ·{" "}
+          {processing.failure_code ?? "ML_UNAVAILABLE"}
+        </strong>
+        <p>
+          Dữ liệu cảm biến vẫn được ghi nhận bình thường; hệ thống giữ nguyên
+          kết quả dự đoán hợp lệ gần nhất (Fail-Closed).
+        </p>
+      </div>
+      <Badge value="FAILED" />
+    </div>
+  );
+}
 
 export function MachinePage({
   machine,
@@ -27,12 +113,14 @@ export function MachinePage({
   config,
   back,
   connection,
+  onOpenAlert,
 }: {
   machine: string;
   api: MachineApi;
   config: RuntimeConfig;
   back: () => void;
   connection: (value: Connection) => void;
+  onOpenAlert?: (id: string | null) => void;
 }) {
   const [value, setValue] = useState(() => emptyLive(machine)),
     [liveBuffer, setLiveBuffer] = useState<Telemetry[]>([]),
@@ -69,17 +157,7 @@ export function MachinePage({
         setValue(snapshot);
         if (snapshot.telemetry) {
           const incoming = snapshot.telemetry;
-          setLiveBuffer((prev) => {
-            const filtered = prev.filter(
-              (item) => item.event_id !== incoming.event_id,
-            );
-            const next = [...filtered, incoming].sort(
-              (a, b) =>
-                Date.parse(a.received_at || a.server_accepted_at) -
-                Date.parse(b.received_at || b.server_accepted_at),
-            );
-            return next.slice(-MAX_LIVE_BUFFER);
-          });
+          setLiveBuffer((prev) => updateLiveBuffer(prev, incoming));
         }
       },
       connection,
@@ -204,14 +282,13 @@ export function MachinePage({
       <div className="machine-context">
         <span className="machine-id">{machine}</span>
         {detail && <Badge value={detail.state} />}
-        <span>
-          {detail
-            ? `${detail.active_alerts.length} active alerts`
-            : metadataError
-              ? "Thông tin bổ sung chưa khả dụng"
-              : "Đang tải thông tin bổ sung…"}
-        </span>
+        <ActiveAlertsSummary
+          detail={detail}
+          metadataError={metadataError}
+          onOpenAlert={onOpenAlert}
+        />
       </div>
+      <MlFailureBanner processing={value.latest_processing} />
       <ErrorNotice
         error={error}
         retry={() => setRevision((count) => count + 1)}

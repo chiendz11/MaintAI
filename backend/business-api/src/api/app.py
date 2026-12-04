@@ -215,8 +215,15 @@ def create_app(
         }
 
     @app.get("/api/v1/events/stream")
-    async def events(request: Request, machine_id: str | None = None):
+    async def events(
+        request: Request,
+        machine_id: str | None = None,
+        scope: Literal["machine", "alerts"] | None = None,
+    ):
         identity = await asyncio.to_thread(read_identity, request)
+        effective_scope = scope or ("machine" if machine_id is not None else "alerts")
+        if effective_scope == "machine" and machine_id is None:
+            raise RegistryFailure(400, "MACHINE_ID_REQUIRED")
         machines = identity.machines
         if machine_id is not None:
             identity.authorize(machine_id)
@@ -231,7 +238,9 @@ def create_app(
                 raise RegistryFailure(503, "DEPENDENCY_UNAVAILABLE") from None
             if existing is None:
                 raise RegistryFailure(404, "MACHINE_NOT_FOUND")
-        subscription = notifications.subscribe(machines, expires_at=identity.expires_at)
+        subscription = notifications.subscribe(
+            machines, expires_at=identity.expires_at, scope=effective_scope
+        )
         return SSEResponse(notifications, subscription)
 
     @app.get("/api/v1/sensor-events/{event_id:path}/status")
