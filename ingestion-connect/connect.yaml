@@ -2,6 +2,8 @@ http:
   address: 0.0.0.0:4195
   enabled: true
 
+shutdown_timeout: 45s
+
 metrics:
   prometheus: {}
 
@@ -118,6 +120,7 @@ output:
             compression: lz4
             idempotent_write: true
             max_in_flight: 1
+            timeout: 15s
             batching:
               count: 64
               period: 10ms
@@ -139,6 +142,7 @@ output:
             compression: lz4
             idempotent_write: true
             max_in_flight: 1
+            timeout: 15s
             batching:
               count: 64
               period: 10ms
