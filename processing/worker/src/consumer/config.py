@@ -81,7 +81,7 @@ class WorkerSettings:
     keyed_limits: KeyedSettings = field(default_factory=KeyedSettings)
 
     @staticmethod
-    def _read_registry_oauth(env) -> OAuthClientCredentials | None:
+    def _read_registry_oauth(env, *, local: bool = True) -> OAuthClientCredentials | None:
         token_url = env.get("BUSINESS_OAUTH_TOKEN_URL", "").strip()
         client_id = env.get("BUSINESS_OAUTH_CLIENT_ID", "").strip()
         secret_file = env.get("BUSINESS_OAUTH_SECRET_FILE", "").strip()
@@ -98,7 +98,9 @@ class WorkerSettings:
         parsed = urlparse(token_url)
         if (
             parsed.scheme not in {"http", "https"}
-            or not loopback(parsed.hostname)
+            or not parsed.hostname
+            or (local and not loopback(parsed.hostname))
+            or (not local and parsed.scheme != "https" and not loopback(parsed.hostname))
             or parsed.username
             or parsed.password
             or parsed.query
@@ -144,37 +146,55 @@ class WorkerSettings:
         mode = env.get("PROCESSING_EXECUTION_MODE", "serial")
         if mode not in {"serial", "keyed"}:
             raise ValueError("Unsupported Processing execution mode")
-        if env.get("PROCESSING_PROFILE") != "local-fixture":
-            raise ValueError(
-                "Shared worker requires the reviewed registry/serving-identity handoff"
-            )
+        profile = env.get("PROCESSING_PROFILE", "")
+        if profile not in {"local-fixture", "shared"}:
+            raise ValueError("Shared worker requires explicit 'local-fixture' or 'shared' profile")
+        local = profile == "local-fixture"
         kafka = KafkaSettings.from_env(env)
-        if not kafka.local_mode or not kafka.group_prefix or not kafka.producer_git_sha:
-            raise ValueError(
-                "Fixture worker requires local Kafka, a group prefix and producer Git identity"
-            )
-        if any(
-            not loopback(server.rsplit(":", 1)[0].strip("[]"))
-            for server in kafka.bootstrap_servers.split(",")
-        ):
-            raise ValueError("Fixture worker requires a loopback broker")
         dsn = env.get("PROCESSING_DATABASE_URL", "")
         business, ml = env.get("BUSINESS_BASE_URL", ""), env.get("ML_BASE_URL", "")
         db = urlparse(dsn)
-        if db.scheme not in {"postgres", "postgresql"} or not loopback(db.hostname):
-            raise ValueError("Fixture worker requires an isolated loopback PostgreSQL URL")
+        if local:
+            if not kafka.local_mode or not kafka.group_prefix or not kafka.producer_git_sha:
+                raise ValueError(
+                    "Fixture worker requires local Kafka, a group prefix and producer Git identity"
+                )
+            if any(
+                not loopback(server.rsplit(":", 1)[0].strip("[]"))
+                for server in kafka.bootstrap_servers.split(",")
+            ):
+                raise ValueError("Fixture worker requires a loopback broker")
+            if db.scheme not in {"postgres", "postgresql"} or not loopback(db.hostname):
+                raise ValueError("Fixture worker requires an isolated loopback PostgreSQL URL")
+        else:
+            if (
+                kafka.local_mode
+                or kafka.security_protocol != "SASL_SSL"
+                or not kafka.producer_git_sha
+            ):
+                raise ValueError(
+                    "Shared worker requires SASL_SSL Kafka (non-local) and producer Git identity"
+                )
+            if db.scheme not in {"postgres", "postgresql"} or not db.hostname:
+                raise ValueError("Shared worker requires a valid PostgreSQL URL")
         for url in (business, ml):
             parsed = urlparse(url)
+            valid_scheme = (
+                parsed.scheme in {"http", "https"} and loopback(parsed.hostname)
+                if local
+                else parsed.scheme == "https"
+                or (parsed.scheme == "http" and loopback(parsed.hostname))
+            )
             if (
-                parsed.scheme not in {"http", "https"}
-                or not loopback(parsed.hostname)
+                not valid_scheme
+                or not parsed.hostname
                 or parsed.username
                 or parsed.query
                 or parsed.fragment
                 or parsed.path not in {"", "/"}
             ):
-                raise ValueError("Fixture providers must use loopback HTTP(S) origins")
-        registry_oauth = cls._read_registry_oauth(env)
+                raise ValueError("Invalid Business/ML provider origin URL")
+        registry_oauth = cls._read_registry_oauth(env, local=local)
         try:
             schemas = Path(env["PROCESSING_SCHEMA_DIRECTORY"]).resolve()
             for name in ("features", "common", "business", "prediction"):
@@ -197,7 +217,7 @@ class WorkerSettings:
                 "Invalid Processing schemas, policy, fixture identity or probe config"
             ) from exc
         return cls(
-            "local-fixture",
+            profile,
             kafka,
             dsn,
             business,

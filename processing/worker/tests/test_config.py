@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from consumer.config import WorkerSettings
+from maintai_messaging.errors import ConfigurationError
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -129,3 +130,38 @@ def test_registry_oauth_validation_rejects_invalid_combinations(worker_env, tmp_
         WorkerSettings.from_env(
             {**worker_env, **valid_oauth, "BUSINESS_OAUTH_SECRET_FILE": str(empty_file)}
         )
+
+
+def test_shared_profile_accepts_sasl_ssl_rds_and_https_oauth(worker_env, tmp_path):
+    ca_file = tmp_path / "kafka-ca.crt"
+    ca_file.write_text("-----BEGIN CERTIFICATE-----\nMII=\n-----END CERTIFICATE-----\n")
+    secret_file = tmp_path / "client_secret"
+    secret_file.write_text("shared-oauth-secret", encoding="utf-8")
+    shared_env = {
+        **worker_env,
+        "PROCESSING_PROFILE": "shared",
+        "KAFKA_LOCAL_MODE": "false",
+        "KAFKA_SECURITY_PROTOCOL": "SASL_SSL",
+        "KAFKA_SASL_MECHANISM": "SCRAM-SHA-512",
+        "KAFKA_SASL_USERNAME": "maintai-processing",
+        "KAFKA_SASL_PASSWORD": "scram-password",
+        "KAFKA_SSL_CA_LOCATION": str(ca_file),
+        "KAFKA_BOOTSTRAP_SERVERS": "maintai-kafka-kafka-bootstrap.maintai.svc.cluster.local:9093",
+        "KAFKA_GROUP_PREFIX": "",
+        "PROCESSING_DATABASE_URL": "postgresql://processing_owner:secret@maintai.abc123.ap-southeast-2.rds.amazonaws.com:5432/processing_db?sslmode=require",
+        "BUSINESS_BASE_URL": "http://business-api:8003",
+        "ML_BASE_URL": "http://ml-service:8001",
+        "BUSINESS_OAUTH_TOKEN_URL": "https://maintai.auth.ap-southeast-2.amazoncognito.com/oauth2/token",
+        "BUSINESS_OAUTH_CLIENT_ID": "client-123",
+        "BUSINESS_OAUTH_SECRET_FILE": str(secret_file),
+        "BUSINESS_OAUTH_SCOPE": "https://api.example.com/business:read",
+    }
+    config = WorkerSettings.from_env(shared_env)
+    assert config.profile == "shared"
+    assert not config.kafka.local_mode
+    assert config.registry_oauth is not None
+    assert "scram-password" not in repr(config)
+    with pytest.raises(ValueError):
+        WorkerSettings.from_env({**shared_env, "KAFKA_LOCAL_MODE": "true"})
+    with pytest.raises((ValueError, ConfigurationError)):
+        WorkerSettings.from_env({**shared_env, "KAFKA_SECURITY_PROTOCOL": "PLAINTEXT"})
