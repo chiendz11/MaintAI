@@ -370,4 +370,62 @@ describe("Scenario list and drift demo previews", () => {
         .machines.every((m) => m.stream_state === "RUNNING"),
     ).toBe(true);
   });
+
+  it("supports BFF config, same-origin cookies, and X-MaintAI-CSRF without bearer tokens", async () => {
+    const parsed = parseConfig(
+      {
+        mode: "live",
+        apiBaseUrl: "",
+        pollIntervalMs: 5000,
+        requestTimeoutMs: 2000,
+        staleAfterMs: 20000,
+        auth: { mode: "bff" },
+        links: {},
+      },
+      "https://simulator.maintai.test",
+    );
+    expect(parsed.auth).toEqual({ mode: "bff" });
+    expect(() =>
+      parseConfig(
+        {
+          mode: "live",
+          apiBaseUrl: "https://other.maintai.test",
+          pollIntervalMs: 5000,
+          requestTimeoutMs: 2000,
+          staleAfterMs: 20000,
+          auth: { mode: "bff" },
+          links: {},
+        },
+        "https://simulator.maintai.test",
+      ),
+    ).toThrow();
+
+    const request = vi.fn(
+      async () => new Response(JSON.stringify(fixture), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", request);
+    const api = new HttpControlApi(
+      "",
+      1000,
+      async () => {
+        throw new Error("accessToken must not be called in BFF mode");
+      },
+      { authMode: "bff", csrfToken: () => "sim-csrf-token" },
+    );
+    await api.execute({
+      id: "cmd-bff-1",
+      machineId: fixture.machine_id,
+      action: "scenario",
+      body: { expected_control_version: 2, scenario: "normal" },
+      createdAt: new Date().toISOString(),
+    });
+    const call = request.mock.calls[0] as unknown as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/simulator/machines/M-001/scenario");
+    expect(call[1].credentials).toBe("same-origin");
+    expect(call[1].headers).toMatchObject({
+      "Idempotency-Key": "cmd-bff-1",
+      "X-MaintAI-CSRF": "sim-csrf-token",
+    });
+    expect(call[1].headers).not.toHaveProperty("Authorization");
+  });
 });

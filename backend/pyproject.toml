@@ -16,10 +16,11 @@ maintai-business-worker = "business_consumer.worker:main"
 maintai-business-migrate = "backend.shared.persistence.migration:main"
 maintai-business-rebuild = "backend.shared.projections.cli:main"
 maintai-business-provision = "backend.shared.persistence.provision:main"
+maintai-ui-bff = "ui_bff.main:main"
 
 [tool.setuptools]
-packages = ["backend", "backend.shared", "backend.shared.persistence", "backend.shared.projections", "backend.shared.notifications", "backend.shared.inbox", "backend.shared.alerts", "backend.shared.audit", "backend.shared.feedback", "backend.shared.ordering", "backend.shared.copilot", "backend.shared.monitoring", "rag_client", "backend.migrations", "backend.migrations.versions", "api", "business_consumer", "business_consumer.handlers", "business_consumer.handlers.telemetry", "business_consumer.handlers.prediction", "business_consumer.handlers.alert", "business_processing_client", "business_sse"]
-package-dir = {rag_client = "business-api/src/rag_client", backend = ".", api = "business-api/src/api", business_consumer = "business-consumer/src", business_processing_client = "business-api/src/processing_client", business_sse = "business-api/src/sse"}
+packages = ["backend", "backend.shared", "backend.shared.persistence", "backend.shared.projections", "backend.shared.notifications", "backend.shared.inbox", "backend.shared.alerts", "backend.shared.audit", "backend.shared.feedback", "backend.shared.ordering", "backend.shared.copilot", "backend.shared.monitoring", "rag_client", "backend.migrations", "backend.migrations.versions", "api", "business_consumer", "business_consumer.handlers", "business_consumer.handlers.telemetry", "business_consumer.handlers.prediction", "business_consumer.handlers.alert", "business_processing_client", "business_sse", "ui_bff"]
+package-dir = {rag_client = "business-api/src/rag_client", backend = ".", api = "business-api/src/api", business_consumer = "business-consumer/src", business_processing_client = "business-api/src/processing_client", business_sse = "business-api/src/sse", ui_bff = "ui-bff/src/ui_bff"}
 
 [tool.setuptools.data-files]
 "share/maintai-business/contracts" = ["../contracts/v1.3/schemas/brief-request.schema.json", "../contracts/v1.3/schemas/business.schema.json", "../contracts/v1.3/schemas/common.schema.json", "../contracts/v1.3/schemas/drift-reference.schema.json", "../contracts/v1.3/schemas/drift-report.schema.json", "../contracts/v1.3/schemas/features.schema.json", "../contracts/v1.3/schemas/history-m6.schema.json", "../contracts/v1.3/schemas/maintenance-brief.schema.json", "../contracts/v1.3/schemas/monitoring.schema.json", "../contracts/v1.3/schemas/prediction.schema.json", "../contracts/v1.3/schemas/raw-catalog-m6.schema.json", "../contracts/v1.3/schemas/runtime.schema.json"]
@@ -27,7 +28,7 @@ package-dir = {rag_client = "business-api/src/rag_client", backend = ".", api = 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib -q"
 testpaths = ["business-api/tests", "business-consumer/tests"]
-pythonpath = ["business-api/src", ".."]
+pythonpath = ["business-api/src", "ui-bff/src", ".."]
 markers = ["integration: opt-in PostgreSQL or Docker tests"]
 
 [tool.ruff]

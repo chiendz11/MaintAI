@@ -82,9 +82,14 @@ export class HttpControlApi implements ControlApi {
     private readonly baseUrl: string,
     private readonly timeoutMs: number,
     private readonly accessToken: () => Promise<string | undefined>,
+    private readonly options: {
+      authMode?: "bff" | "oidc" | "none";
+      csrfToken?: () => string | undefined;
+    } = {},
   ) {}
   private async request(path: string, command?: Command): Promise<unknown> {
-    const token = await this.accessToken();
+    const isBff = this.options.authMode === "bff";
+    const token = isBff ? undefined : await this.accessToken();
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), this.timeoutMs);
     try {
@@ -93,6 +98,10 @@ export class HttpControlApi implements ControlApi {
       if (command) {
         headers["Content-Type"] = "application/json";
         headers["Idempotency-Key"] = command.id;
+        if (isBff) {
+          const csrf = this.options.csrfToken?.();
+          if (csrf) headers["X-MaintAI-CSRF"] = csrf;
+        }
       }
       const response = await fetch(
         `${this.baseUrl}/api/v1/simulator/machines${path}`,
@@ -106,7 +115,7 @@ export class HttpControlApi implements ControlApi {
           body: command ? JSON.stringify(command.body) : undefined,
           signal: abort.signal,
           cache: "no-store",
-          credentials: "omit",
+          credentials: isBff ? "same-origin" : "omit",
           redirect: "error",
         },
       );

@@ -111,6 +111,7 @@ output:
             tls:
               enabled: ${KAFKA_TLS_ENABLED:false}
               skip_cert_verify: false
+              root_cas_file: ${KAFKA_TLS_CA_FILE:}
             sasl:
               - mechanism: ${KAFKA_SASL_MECHANISM:none}
                 username: ${KAFKA_SASL_USERNAME:}
@@ -134,6 +135,7 @@ output:
             tls:
               enabled: ${KAFKA_TLS_ENABLED:false}
               skip_cert_verify: false
+              root_cas_file: ${KAFKA_TLS_CA_FILE:}
             sasl:
               - mechanism: ${KAFKA_SASL_MECHANISM:none}
                 username: ${KAFKA_SASL_USERNAME:}
