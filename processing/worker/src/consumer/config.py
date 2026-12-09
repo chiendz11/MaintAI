@@ -148,9 +148,7 @@ class WorkerSettings:
             raise ValueError("Unsupported Processing execution mode")
         profile = env.get("PROCESSING_PROFILE", "")
         if profile not in {"local-fixture", "shared"}:
-            raise ValueError(
-                "Shared worker requires explicit 'local-fixture' or 'shared' profile"
-            )
+            raise ValueError("Shared worker requires explicit 'local-fixture' or 'shared' profile")
         local = profile == "local-fixture"
         kafka = KafkaSettings.from_env(env)
         dsn = env.get("PROCESSING_DATABASE_URL", "")
