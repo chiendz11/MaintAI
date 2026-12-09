@@ -7,6 +7,12 @@ export interface RuntimeConfig {
   auth:
     | { mode: "none" }
     | {
+        mode: "bff";
+        sessionUrl?: string;
+        loginUrl?: string;
+        logoutUrl?: string;
+      }
+    | {
         mode: "oidc";
         authority: string;
         clientId: string;
@@ -58,7 +64,7 @@ export function parseConfig(value: unknown, origin: string): RuntimeConfig {
     throw new Error("staleAfterMs cần ít nhất bằng hai chu kỳ polling.");
   const api = publicUrl(config.apiBaseUrl || origin, origin);
   config.apiBaseUrl = config.apiBaseUrl ? api.href.replace(/\/$/, "") : "";
-  if (!config.auth || !["none", "oidc"].includes(config.auth.mode))
+  if (!config.auth || !["none", "bff", "oidc"].includes(config.auth.mode))
     throw new Error("Cần cấu hình auth.mode rõ ràng.");
   if (
     config.mode === "live" &&
@@ -68,6 +74,23 @@ export function parseConfig(value: unknown, origin: string): RuntimeConfig {
     throw new Error(
       "Live anonymous chỉ được bật khi cả UI và Control API đều ở localhost.",
     );
+  if (config.auth.mode === "bff") {
+    if (config.apiBaseUrl && api.origin !== new URL(origin).origin)
+      throw new Error("BFF mode yêu cầu Control API cùng origin.");
+    for (const path of [
+      config.auth.sessionUrl ?? "/auth/session",
+      config.auth.loginUrl ?? "/auth/login",
+      config.auth.logoutUrl ?? "/auth/logout",
+    ]) {
+      if (
+        typeof path !== "string" ||
+        !path.startsWith("/") ||
+        path.startsWith("//") ||
+        /[?#\\]/.test(path)
+      )
+        throw new Error("BFF auth endpoint phải là đường dẫn cùng origin.");
+    }
+  }
   if (config.auth.mode === "oidc") {
     publicUrl(config.auth.authority, origin);
     if (

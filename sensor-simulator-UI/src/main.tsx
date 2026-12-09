@@ -25,8 +25,15 @@ async function boot() {
           config.apiBaseUrl,
           config.requestTimeoutMs,
           session.token,
+          { authMode: session.authMode, csrfToken: session.csrfToken },
         );
-  const storageKey = `maintai.simulator.commands.v1:${config.mode}:${config.apiBaseUrl}:${config.auth.mode === "oidc" ? config.auth.authority + config.auth.clientId : "local"}:${session.subject}`;
+  const authScope =
+    config.auth.mode === "oidc"
+      ? config.auth.authority + config.auth.clientId
+      : config.auth.mode === "bff"
+        ? "bff"
+        : "local";
+  const storageKey = `maintai.simulator.commands.v1:${config.mode}:${config.apiBaseUrl}:${authScope}:${session.subject}`;
   const controller = new SimulatorController(
     api,
     sessionStorage,

@@ -59,6 +59,10 @@ export function App({
             session.token,
             undefined,
             unauthorized,
+            {
+              authMode: session.authMode,
+              csrfToken: session.csrfToken,
+            },
           ),
     [config, session, unauthorized],
   );

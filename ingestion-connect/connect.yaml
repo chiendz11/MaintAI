@@ -2,6 +2,8 @@ http:
   address: 0.0.0.0:4195
   enabled: true
 
+shutdown_timeout: 45s
+
 metrics:
   prometheus: {}
 
@@ -109,6 +111,7 @@ output:
             tls:
               enabled: ${KAFKA_TLS_ENABLED:false}
               skip_cert_verify: false
+              root_cas_file: ${KAFKA_TLS_CA_FILE:}
             sasl:
               - mechanism: ${KAFKA_SASL_MECHANISM:none}
                 username: ${KAFKA_SASL_USERNAME:}
@@ -118,6 +121,7 @@ output:
             compression: lz4
             idempotent_write: true
             max_in_flight: 1
+            timeout: 15s
             batching:
               count: 64
               period: 10ms
@@ -131,6 +135,7 @@ output:
             tls:
               enabled: ${KAFKA_TLS_ENABLED:false}
               skip_cert_verify: false
+              root_cas_file: ${KAFKA_TLS_CA_FILE:}
             sasl:
               - mechanism: ${KAFKA_SASL_MECHANISM:none}
                 username: ${KAFKA_SASL_USERNAME:}
@@ -139,6 +144,7 @@ output:
             compression: lz4
             idempotent_write: true
             max_in_flight: 1
+            timeout: 15s
             batching:
               count: 64
               period: 10ms

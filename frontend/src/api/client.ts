@@ -97,6 +97,10 @@ export class BusinessApi implements MachineApi, AlertApi {
     readonly token: () => Promise<string>,
     readonly request: typeof fetch = globalThis.fetch.bind(globalThis),
     readonly unauthorized: () => void = () => {},
+    readonly options: {
+      authMode?: "bff" | "oidc" | "demo";
+      csrfToken?: () => string | undefined;
+    } = {},
   ) {}
   private async response(
     path: string,
@@ -104,26 +108,36 @@ export class BusinessApi implements MachineApi, AlertApi {
     body?: unknown,
     headers: Record<string, string> = {},
   ) {
-    let token: string;
-    try {
-      token = await this.token();
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401)
+    const authHeaders: Record<string, string> = {};
+    if (this.options.authMode === "bff") {
+      if (body !== undefined) {
+        const csrf = this.options.csrfToken?.();
+        if (csrf) authHeaders["X-MaintAI-CSRF"] = csrf;
+      }
+    } else {
+      let token: string;
+      try {
+        token = await this.token();
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401)
+          this.unauthorized();
+        throw error;
+      }
+      if (!token) {
         this.unauthorized();
-      throw error;
-    }
-    if (!token) {
-      this.unauthorized();
-      throw new ApiError(401, "UNAUTHORIZED");
+        throw new ApiError(401, "UNAUTHORIZED");
+      }
+      authHeaders.Authorization = "Bearer " + token;
     }
     const response = await this.request(this.base.replace(/\/$/, "") + path, {
       signal,
       method: body === undefined ? "GET" : "POST",
       body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: this.options.authMode === "bff" ? "same-origin" : undefined,
       redirect: "error",
       headers: {
         ...headers,
-        Authorization: "Bearer " + token,
+        ...authHeaders,
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         Accept: path.startsWith("/events/")
           ? "text/event-stream"

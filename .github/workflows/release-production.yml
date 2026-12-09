@@ -1,0 +1,159 @@
+name: Release Production (Two-Registry Promotion)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: '40-character Git SHA built on GHCR as sha-<40>'
+        required: true
+        type: string
+      release_tag:
+        description: 'Immutable production SemVer tag (e.g. v1.2.0)'
+        required: true
+        type: string
+      services:
+        description: 'Comma-separated production services or "all"'
+        required: true
+        default: 'all'
+        type: string
+      fail_on_cve:
+        description: 'Block promotion when Trivy detects HIGH/CRITICAL unfixed=false CVEs'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+  packages: read
+
+concurrency:
+  group: release-production-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  promote-to-ecr:
+    name: Trivy Scan & Crane Copy GHCR → AWS ECR
+    if: github.repository == 'chiendz11/MaintAI'
+    runs-on: ubuntu-24.04
+    environment: prod
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPO_PREFIX: maintai-v13-prod
+      GHCR_OWNER: ${{ github.repository_owner }}
+    steps:
+      - name: Validate release inputs and target service matrix
+        id: meta
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="${{ inputs.source_sha }}"
+          RELEASE_TAG="${{ inputs.release_tag }}"
+          SERVICES="${{ inputs.services }}"
+
+          if ! [[ "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "source_sha must be a full 40-char lowercase hex commit SHA." >&2
+            exit 1
+          fi
+          if ! [[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "release_tag must match ^v[0-9]+\\.[0-9]+\\.[0-9]+$ (matches ImageUpdater allowTags)." >&2
+            exit 1
+          fi
+
+          ALL_COMPONENTS="business-api,business-consumer,frontend,drift-worker,ingestion-connect,ml-service,processing-outbox-relay,processing-read-api,processing-worker,rag-service,storage-consumer,automation,training"
+          if [ "${SERVICES}" = "all" ]; then
+            SELECTED="${ALL_COMPONENTS}"
+          else
+            SELECTED=""
+            IFS=',' read -ra REQ <<< "${SERVICES}"
+            for item in "${REQ[@]}"; do
+              item="${item// /}"
+              if ! echo ",${ALL_COMPONENTS}," | grep -q ",${item},"; then
+                echo "Unknown or non-production component: ${item}" >&2
+                exit 1
+              fi
+              SELECTED="${SELECTED:+${SELECTED},}${item}"
+            done
+          fi
+
+          echo "source_sha=${SOURCE_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "release_tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "components=${SELECTED}" >> "${GITHUB_OUTPUT}"
+
+      - name: Configure AWS credentials via GitHub OIDC (environment prod)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          role-to-assume: ${{ vars.APP_IMAGE_PUBLISHER_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Install crane and Trivy
+        run: |
+          set -euo pipefail
+          go install github.com/google/go-containerregistry/cmd/crane@v0.20.2
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wget apt-transport-https gnupg
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq trivy
+
+      - name: Authenticate crane & Trivy to GHCR and AWS ECR
+        id: auth
+        run: |
+          set -euo pipefail
+          AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          aws ecr get-login-password --region "${AWS_REGION}" | crane auth login "${ECR_REGISTRY}" -u AWS --password-stdin
+          echo "ecr_registry=${ECR_REGISTRY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Scan CVEs and promote exact manifest digests GHCR → ECR
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="${{ steps.meta.outputs.source_sha }}"
+          RELEASE_TAG="${{ steps.meta.outputs.release_tag }}"
+          ECR_REGISTRY="${{ steps.auth.outputs.ecr_registry }}"
+          FAIL_ON_CVE="${{ inputs.fail_on_cve }}"
+
+          {
+            echo "## Production Two-Registry Promotion (\`${RELEASE_TAG}\`)"
+            echo ""
+            echo "Source commit: \`${SOURCE_SHA}\`"
+            echo ""
+            echo "| Component | Source GHCR Digest | Target AWS ECR Reference | CVE Gate |"
+            echo "|---|---|---|---|"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          IFS=',' read -ra LIST <<< "${{ steps.meta.outputs.components }}"
+          for comp in "${LIST[@]}"; do
+            SRC_REF="ghcr.io/${GHCR_OWNER}/maintai-${comp}:sha-${SOURCE_SHA}"
+            DIGEST=$(crane digest "${SRC_REF}")
+            PINNED_SRC="ghcr.io/${GHCR_OWNER}/maintai-${comp}@${DIGEST}"
+            DST_REF="${ECR_REGISTRY}/${ECR_REPO_PREFIX}/${comp}:${RELEASE_TAG}"
+
+            echo "==> Scanning ${PINNED_SRC} for HIGH/CRITICAL CVEs"
+            if [ "${FAIL_ON_CVE}" = "true" ]; then
+              trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "${PINNED_SRC}"
+              CVE_STATUS="PASS (0 unfixed=false HIGH/CRIT)"
+            else
+              trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --no-progress "${PINNED_SRC}"
+              CVE_STATUS="REPORTED (non-blocking)"
+            fi
+
+            echo "==> Copying exact digest ${PINNED_SRC} -> ${DST_REF}"
+            crane copy "${PINNED_SRC}" "${DST_REF}"
+
+            DST_DIGEST=$(crane digest "${DST_REF}")
+            if [ "${DST_DIGEST}" != "${DIGEST}" ]; then
+              echo "Digest mismatch after crane copy for ${comp}: expected ${DIGEST}, got ${DST_DIGEST}" >&2
+              exit 1
+            fi
+
+            echo "| \`${comp}\` | \`${DIGEST}\` | \`${DST_REF}\` | ${CVE_STATUS} |" >> "${GITHUB_STEP_SUMMARY}"
+          done
