@@ -15,7 +15,7 @@
     {
       "path": "docs/README.md",
       "source_filename": "README.md",
-      "sha256": "c16783ee0ee4a7f28a45f6a791aea5d79873a8c8e3d73637d52fd1ad5c6ece70",
+      "sha256": "a9f77d23cc99658cc6517b5db8d2059b7cec3d3c877d1924867e61b2575df553",
       "upstream_sha256": "b8f3731050d7cba47d5eecebd8ecfa7457dc4a7c427e9f408a1a22dd89c9b0d7"
     },
     {
@@ -332,6 +332,12 @@
       "source_filename": null,
       "upstream_sha256": null,
       "sha256": "d07cebc9baeedd423cbadd6c8bfab6c4c4aab4b59f2b951c208e30d63f8d60b2"
+    },
+    {
+      "path": "docs/operations/AWS_PRODUCTION_PRACTICE_RUNBOOK.md",
+      "source_filename": null,
+      "upstream_sha256": null,
+      "sha256": "16fd75f1f167b762ce4890d7e9f51e114ded5850a9fa7dca96257148494d8750"
     },
     {
       "path": "docs/reports/LOCAL_BASELINE_50_MACHINES_REPORT.md",
