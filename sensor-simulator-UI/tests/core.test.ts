@@ -34,12 +34,21 @@ const schema = JSON.parse(
     "utf8",
   ),
 );
+const rateSchema = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../contracts/v1.3/schemas/simulator-rate.schema.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
 const ajv = new Ajv({ strict: false });
 addFormats(ajv);
 function validate(name: string, value: unknown) {
+  const defs = { ...schema.$defs, ...rateSchema.$defs };
   const check = ajv.compile({
-    ...schema,
-    $id: undefined,
+    $defs: defs,
     $ref: `#/$defs/${name}`,
   });
   expect(check(value), JSON.stringify(check.errors)).toBe(true);

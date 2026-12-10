@@ -17,11 +17,17 @@ from simulator.settings import RuntimeSettings
 SCHEMA = json.loads(
     (Path(__file__).resolve().parents[2] / "contracts/v1.3/schemas/runtime.schema.json").read_text()
 )["$defs"]
+RATE_SCHEMA = json.loads(
+    (
+        Path(__file__).resolve().parents[2] / "contracts/v1.3/schemas/simulator-rate.schema.json"
+    ).read_text()
+)["$defs"]
 BASE = "/api/v1/simulator/machines"
 
 
 def validate(name, value):
-    root = {"$defs": SCHEMA, "$ref": f"#/$defs/{name}"}
+    defs = {**SCHEMA, **RATE_SCHEMA}
+    root = {"$defs": defs, "$ref": f"#/$defs/{name}"}
     Draft202012Validator(root, format_checker=FormatChecker()).validate(value)
 
 

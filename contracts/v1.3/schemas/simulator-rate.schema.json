@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Simulator dynamic sampling rate contract",
+  "$defs": {
+    "RateState": {
+      "type": "object",
+      "properties": {
+        "rate_hz": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 10.0
+        },
+        "min_rate_hz": {
+          "type": "number",
+          "minimum": 0.2
+        },
+        "max_rate_hz": {
+          "type": "number",
+          "maximum": 10.0
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_controlled_by": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "const": "SIMULATOR_CONTROL"
+        }
+      },
+      "required": [
+        "rate_hz",
+        "min_rate_hz",
+        "max_rate_hz",
+        "updated_at",
+        "last_controlled_by",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "RateCommand": {
+      "type": "object",
+      "properties": {
+        "rate_hz": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 10.0
+        }
+      },
+      "required": [
+        "rate_hz"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

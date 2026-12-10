@@ -478,7 +478,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: ../schemas/runtime.schema.json#/$defs/RateState
+                $ref: ../schemas/simulator-rate.schema.json#/$defs/RateState
               example:
                 rate_hz: 1.0
                 min_rate_hz: 0.2
@@ -536,7 +536,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: ../schemas/runtime.schema.json#/$defs/RateState
+                $ref: ../schemas/simulator-rate.schema.json#/$defs/RateState
               example:
                 rate_hz: 2.0
                 min_rate_hz: 0.2
@@ -549,7 +549,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: ../schemas/runtime.schema.json#/$defs/RateCommand
+              $ref: ../schemas/simulator-rate.schema.json#/$defs/RateCommand
             example:
               rate_hz: 2.0
       security:
