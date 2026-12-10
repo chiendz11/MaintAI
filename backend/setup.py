@@ -20,6 +20,7 @@ SCHEMAS = {
     "common.schema.json",
     "prediction.schema.json",
     "business.schema.json",
+    "simulator-rate.schema.json",
 }
 INSTALL_PATH = "share/maintai-business/contracts"
 
