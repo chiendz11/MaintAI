@@ -114,3 +114,129 @@ def test_expired_jwks_cache_is_not_used_during_issuer_outage(signing_key):
     with pytest.raises(RegistryFailure) as exc:
         auth.verify(token(signing_key))
     assert (exc.value.status, exc.value.code) == (503, "DEPENDENCY_UNAVAILABLE")
+
+
+def _cognito_verifier(signing_key, **kwargs):
+    return IdentityVerifier(
+        issuer="https://cognito.test/pool",
+        audience="ui-client-id",
+        roles_claim="cognito:groups",
+        machines_claim="machine_ids",
+        fetch_jwks=lambda: document(signing_key),
+        provider="cognito",
+        m2m_client_id="m2m-registry-client",
+        m2m_required_scope="https://api.test/business:read",
+        default_machines=("M-001", "M-002"),
+        **kwargs,
+    )
+
+
+def _cognito_token(signing_key, claims):
+    return "Bearer " + jwt.encode(
+        claims, signing_key, algorithm="RS256", headers={"kid": "test-key"}
+    )
+
+
+def test_cognito_m2m_token_reads_configured_machines_and_rejects_mutations(signing_key):
+    auth = _cognito_verifier(signing_key)
+    raw = _cognito_token(
+        signing_key,
+        {
+            "iss": "https://cognito.test/pool",
+            "sub": "m2m-registry-client",
+            "exp": int(time.time()) + 120,
+            "token_use": "access",
+            "client_id": "m2m-registry-client",
+            "scope": "https://api.test/business:read",
+        },
+    )
+    identity = auth.verify(raw)
+    assert identity.subject == "m2m-registry-client"
+    assert identity.machines == frozenset({"M-001", "M-002"})
+    identity.authorize("M-001")
+    with pytest.raises(RegistryFailure) as exc:
+        identity.authorize("M-999")
+    assert (exc.value.status, exc.value.code) == (403, "FORBIDDEN")
+
+    with pytest.raises(RegistryFailure) as exc:
+        auth.verify(raw, allowed_roles={"TECHNICIAN", "ADMIN"})
+    assert (exc.value.status, exc.value.code) == (403, "FORBIDDEN")
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected_status"),
+    [
+        ({"token_use": "id"}, 401),
+        ({"client_id": "other-client"}, 401),
+        ({"scope": "https://api.test/other"}, 403),
+        ({}, 200),
+    ],
+)
+def test_cognito_m2m_rejects_invalid_token_use_client_or_scope(
+    signing_key, changes, expected_status
+):
+    auth = _cognito_verifier(signing_key)
+    claims = {
+        "iss": "https://cognito.test/pool",
+        "sub": "m2m-registry-client",
+        "exp": int(time.time()) + 120,
+        "token_use": "access",
+        "client_id": "m2m-registry-client",
+        "scope": "https://api.test/business:read",
+        **changes,
+    }
+    raw = _cognito_token(signing_key, claims)
+    if expected_status == 200:
+        assert auth.verify(raw).subject == "m2m-registry-client"
+    else:
+        with pytest.raises(RegistryFailure) as exc:
+            auth.verify(raw)
+        assert exc.value.status == expected_status
+
+
+def test_cognito_ui_user_access_token_honors_groups_and_default_machines(signing_key):
+    auth = _cognito_verifier(signing_key)
+    admin_raw = _cognito_token(
+        signing_key,
+        {
+            "iss": "https://cognito.test/pool",
+            "sub": "admin-sub",
+            "exp": int(time.time()) + 120,
+            "token_use": "access",
+            "client_id": "ui-client-id",
+            "cognito:groups": ["ADMIN"],
+        },
+    )
+    identity = auth.verify(admin_raw, allowed_roles={"TECHNICIAN", "ADMIN"})
+    assert identity.subject == "admin-sub"
+    assert identity.machines == frozenset({"M-001", "M-002"})
+    assert "ADMIN" in identity.roles
+
+    viewer_raw = _cognito_token(
+        signing_key,
+        {
+            "iss": "https://cognito.test/pool",
+            "sub": "viewer-sub",
+            "exp": int(time.time()) + 120,
+            "token_use": "access",
+            "client_id": "ui-client-id",
+            "cognito:groups": ["VIEWER"],
+        },
+    )
+    assert auth.verify(viewer_raw).subject == "viewer-sub"
+    with pytest.raises(RegistryFailure) as exc:
+        auth.verify(viewer_raw, allowed_roles={"TECHNICIAN", "ADMIN"})
+    assert exc.value.status == 403
+
+    with pytest.raises(ValueError):
+        IdentityVerifier(
+            issuer="https://cognito.test/pool",
+            audience="ui-client-id",
+            roles_claim="cognito:groups",
+            machines_claim="machine_ids",
+            fetch_jwks=lambda: document(signing_key),
+            provider="cognito",
+            m2m_client_id="m2m-registry-client",
+            m2m_required_scope="https://api.test/business:read",
+            default_machines=("*",),
+        )

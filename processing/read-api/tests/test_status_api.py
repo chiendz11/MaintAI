@@ -259,3 +259,89 @@ def test_metric_labels_use_catalog_unmatched_and_unhandled_values():
         )
 
     asyncio.run(run())
+
+
+def test_cognito_m2m_status_and_prediction_evidence_boundaries():
+    from processing_read_api.app import create_app
+    from processing_read_api.auth import IdentityVerifier
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = {
+        **json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key())),
+        "kid": "test-key",
+        "alg": "RS256",
+        "use": "sig",
+    }
+    verifier = IdentityVerifier(
+        issuer="https://cognito.test/pool",
+        audience="m2m-processing",
+        roles_claim="cognito:groups",
+        machines_claim="machine_ids",
+        fetch_jwks=lambda: {"keys": [jwk]},
+        provider="cognito",
+        m2m_client_id="m2m-processing",
+        m2m_required_scope="https://api.test/processing:read",
+        default_machines=("M-001",),
+    )
+
+    class EvidenceFixture(StatusFixture):
+        def prediction(self, result_id):
+            if result_id == "res-unknown-machine":
+                return {"result_id": result_id, "machine_id": "M-999"}
+            return {"result_id": result_id, "machine_id": "M-001", "risk_score": 0.9}
+
+    def m2m_token(**changes):
+        claims = {
+            "iss": "https://cognito.test/pool",
+            "sub": "m2m-processing",
+            "exp": int(time.time()) + 120,
+            "token_use": "access",
+            "client_id": "m2m-processing",
+            "scope": "https://api.test/processing:read",
+        }
+        claims.update(changes)
+        return "Bearer " + jwt.encode(claims, key, algorithm="RS256", headers={"kid": "test-key"})
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(EvidenceFixture(), verifier)),
+            base_url="http://test",
+        ) as client:
+            ok_status = await client.get(
+                "/api/v1/internal/sensor-events/e-1/status",
+                headers={"Authorization": m2m_token()},
+            )
+            assert ok_status.status_code == 200
+
+            ok_pred = await client.get(
+                "/api/v1/internal/predictions/res-1",
+                headers={"Authorization": m2m_token()},
+            )
+            assert ok_pred.status_code == 200
+
+            assert (
+                await client.get(
+                    "/api/v1/internal/predictions/res-1",
+                    headers={"Authorization": m2m_token(token_use="id")},
+                )
+            ).status_code == 401
+            assert (
+                await client.get(
+                    "/api/v1/internal/predictions/res-1",
+                    headers={"Authorization": m2m_token(client_id="wrong-client")},
+                )
+            ).status_code == 401
+            assert (
+                await client.get(
+                    "/api/v1/internal/predictions/res-1",
+                    headers={"Authorization": m2m_token(scope="https://api.test/other")},
+                )
+            ).status_code == 403
+            assert (
+                await client.get(
+                    "/api/v1/internal/predictions/res-unknown-machine",
+                    headers={"Authorization": m2m_token()},
+                )
+            ).status_code == 403
+
+    asyncio.run(run())

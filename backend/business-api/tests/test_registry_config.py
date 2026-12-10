@@ -94,3 +94,35 @@ def test_local_profile_accepts_rfc6761_localhost_subdomain_issuer():
         }
     )
     assert config.issuer == "https://auth.maintai.localhost/realms/maintai"
+
+
+def test_cognito_m2m_settings_validate_explicit_machine_scope():
+    config = Settings.from_env(
+        {
+            **environment(),
+            "BUSINESS_OIDC_PROVIDER": "cognito",
+            "BUSINESS_M2M_CLIENT_ID": "m2m-client",
+            "BUSINESS_M2M_REQUIRED_SCOPE": "https://api.test/business:read",
+            "BUSINESS_OIDC_DEFAULT_MACHINES": "M-001,M-002",
+        }
+    )
+    assert config.oidc_provider == "cognito"
+    assert config.m2m_client_id == "m2m-client"
+    assert config.m2m_required_scope == "https://api.test/business:read"
+    assert config.default_machines == frozenset({"M-001", "M-002"})
+
+    for bad in (
+        {"BUSINESS_OIDC_PROVIDER": "unknown"},
+        {"BUSINESS_M2M_CLIENT_ID": "m2m-client"},
+        {
+            "BUSINESS_M2M_CLIENT_ID": "m2m-client",
+            "BUSINESS_M2M_REQUIRED_SCOPE": "https://api.test/business:read",
+        },
+        {
+            "BUSINESS_M2M_CLIENT_ID": "m2m-client",
+            "BUSINESS_M2M_REQUIRED_SCOPE": "https://api.test/business:read",
+            "BUSINESS_OIDC_DEFAULT_MACHINES": "*",
+        },
+    ):
+        with pytest.raises(ValueError):
+            Settings.from_env({**environment(), **bad})
