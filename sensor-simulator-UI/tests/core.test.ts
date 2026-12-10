@@ -2,7 +2,13 @@ import { readFileSync } from "node:fs";
 import Ajv from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, HttpControlApi, parseControl, parseList } from "../src/api";
+import {
+  ApiError,
+  HttpControlApi,
+  parseControl,
+  parseList,
+  parseRate,
+} from "../src/api";
 import { parseConfig } from "../src/config";
 import { SimulatorController, type StorageLike } from "../src/controller";
 import { nextPreview } from "../src/demo";
@@ -28,12 +34,21 @@ const schema = JSON.parse(
     "utf8",
   ),
 );
+const rateSchema = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../contracts/v1.3/schemas/simulator-rate.schema.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
 const ajv = new Ajv({ strict: false });
 addFormats(ajv);
 function validate(name: string, value: unknown) {
+  const defs = { ...schema.$defs, ...rateSchema.$defs };
   const check = ajv.compile({
-    ...schema,
-    $id: undefined,
+    $defs: defs,
     $ref: `#/$defs/${name}`,
   });
   expect(check(value), JSON.stringify(check.errors)).toBe(true);
@@ -427,5 +442,58 @@ describe("Scenario list and drift demo previews", () => {
       "X-MaintAI-CSRF": "sim-csrf-token",
     });
     expect(call[1].headers).not.toHaveProperty("Authorization");
+  });
+
+  it("validates RateState contract, executes PUT /rate, and degrades gracefully on 404", async () => {
+    const validRate = {
+      rate_hz: 2.0,
+      min_rate_hz: 0.2,
+      max_rate_hz: 10.0,
+      updated_at: "2026-12-10T00:00:00Z",
+      last_controlled_by: "operator-1",
+      source: "SIMULATOR_CONTROL",
+    };
+    validate("RateState", validRate);
+    expect(parseRate(validRate)).toEqual(validRate);
+    expect(() => parseRate({ ...validRate, rate_hz: 99 })).toThrow(ApiError);
+
+    const request = vi.fn(
+      async () => new Response(JSON.stringify(validRate), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", request);
+    const api = new HttpControlApi("", 1000, async () => undefined, {
+      authMode: "bff",
+      csrfToken: () => "rate-csrf",
+    });
+    const result = await api.setRate(2.0, "rate-cmd-1");
+    expect(result.rate_hz).toBe(2.0);
+    const call = request.mock.calls[0] as unknown as [string, RequestInit];
+    expect(call[0]).toBe("/api/v1/simulator/rate");
+    expect(call[1].method).toBe("PUT");
+    expect(call[1].headers).toMatchObject({
+      "Idempotency-Key": "rate-cmd-1",
+      "X-MaintAI-CSRF": "rate-csrf",
+    });
+    validate("RateCommand", JSON.parse(call[1].body as string));
+
+    // Legacy backend returning 404 for /rate keeps controller working cleanly
+    const legacyApi: ControlApi = {
+      ...mockApi(),
+      getRate: async () => {
+        throw new ApiError(404, "NOT_FOUND", "Not supported");
+      },
+      setRate: async () => {
+        throw new ApiError(404, "NOT_FOUND", "Not supported");
+      },
+    };
+    const controller = new SimulatorController(
+      legacyApi,
+      memory(),
+      "commands",
+      20000,
+    );
+    await controller.refresh();
+    expect(controller.getSnapshot().rateSupported).toBe(false);
+    expect(controller.getSnapshot().notice).toBeNull();
   });
 });

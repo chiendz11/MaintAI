@@ -21,17 +21,18 @@ export function AlertsPage({
   const [revision, refresh] = useAlertRefresh();
   useEffect(() => {
     const request = new AbortController();
-    setLoading(true);
-    setError(null);
+    setLoading((prev) => (page === null ? true : prev));
     api
       .alerts({ status, severity, machine_id: machine, offset }, request.signal)
       .then((value) => {
-        if (!request.signal.aborted) setPage(value);
+        if (!request.signal.aborted) {
+          setError(null);
+          setPage(value);
+        }
       })
       .catch((caught) => {
         if (!request.signal.aborted) {
           setError(caught);
-          setPage(null);
         }
       })
       .finally(() => {

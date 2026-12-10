@@ -1,5 +1,20 @@
-import { ApiError, parseControl } from "./api";
-import type { Command, ControlApi, ControlList, ControlState } from "./types";
+import { ApiError, parseControl, parseRate } from "./api";
+import type {
+  Command,
+  ControlApi,
+  ControlList,
+  ControlState,
+  RateState,
+} from "./types";
+
+const defaultRate = (): RateState => ({
+  rate_hz: 1.0,
+  min_rate_hz: 0.2,
+  max_rate_hz: 10.0,
+  updated_at: new Date().toISOString(),
+  last_controlled_by: "demo-operator",
+  source: "SIMULATOR_CONTROL",
+});
 
 const seed = (): ControlState[] =>
   ["degradation", "normal", "critical", "recovery", "normal"].map(
@@ -15,6 +30,7 @@ const seed = (): ControlState[] =>
   );
 export class DemoControlApi implements ControlApi {
   private machines: ControlState[];
+  private rateState: RateState;
   private receipts: Record<string, { command: string; state: ControlState }> =
     {};
   constructor(private readonly storage: Storage) {
@@ -25,9 +41,13 @@ export class DemoControlApi implements ControlApi {
       this.machines = Array.isArray(previous?.machines)
         ? previous.machines.map(parseControl)
         : seed();
+      this.rateState = previous?.rate
+        ? parseRate(previous.rate)
+        : defaultRate();
       this.receipts = previous?.receipts ?? {};
     } catch {
       this.machines = seed();
+      this.rateState = defaultRate();
     }
   }
   private wait() {
@@ -92,11 +112,34 @@ export class DemoControlApi implements ControlApi {
     // Demo durability is tab-scoped. No Sensor process or external pipeline is involved.
     this.storage.setItem(
       "maintai-simulator-demo-v1",
-      JSON.stringify({ machines, receipts }),
+      JSON.stringify({ machines, receipts, rate: this.rateState }),
     );
     this.machines = machines;
     this.receipts = receipts;
     return structuredClone(state);
+  }
+  async getRate(): Promise<RateState> {
+    await this.wait();
+    return structuredClone(this.rateState);
+  }
+  async setRate(rateHz: number): Promise<RateState> {
+    await this.wait();
+    const clamped = Math.max(0.2, Math.min(10.0, Number(rateHz)));
+    const next: RateState = {
+      ...this.rateState,
+      rate_hz: clamped,
+      updated_at: new Date().toISOString(),
+    };
+    this.rateState = next;
+    this.storage.setItem(
+      "maintai-simulator-demo-v1",
+      JSON.stringify({
+        machines: this.machines,
+        receipts: this.receipts,
+        rate: next,
+      }),
+    );
+    return structuredClone(next);
   }
 }
 

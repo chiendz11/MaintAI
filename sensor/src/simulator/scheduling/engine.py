@@ -1,6 +1,7 @@
 """Independent generation and bounded HTTP dispatch inside one Sensor runtime."""
 
 import json
+import math
 import random
 import threading
 import time
@@ -15,6 +16,9 @@ from simulator.metrics import SensorMetrics
 from simulator.ordering.store import StateStore, utc
 from simulator.settings import RuntimeSettings
 from simulator.sources import CsvSimulatorSource, DataSource
+
+MIN_RATE_HZ = 0.2
+MAX_RATE_HZ = 10.0
 
 
 class SensorEngine:
@@ -90,6 +94,49 @@ class SensorEngine:
         self.last_tick = time.monotonic()
         self.deadlines = {}
         self.machine_ids = [row["machine_id"] for row in self.store.list()]
+        initial_rate = 1000.0 * settings.speed / settings.interval_ms
+        self._rate_lock = threading.Lock()
+        self._rate_hz = round(max(MIN_RATE_HZ, min(MAX_RATE_HZ, initial_rate)), 3)
+        self._rate_updated_at = utc()
+        self._rate_controlled_by = "system"
+        self._reschedule_pending = False
+
+    def get_rate(self) -> dict:
+        with self._rate_lock:
+            return {
+                "rate_hz": self._rate_hz,
+                "min_rate_hz": MIN_RATE_HZ,
+                "max_rate_hz": MAX_RATE_HZ,
+                "updated_at": self._rate_updated_at,
+                "last_controlled_by": self._rate_controlled_by,
+                "source": "SIMULATOR_CONTROL",
+            }
+
+    def set_rate(self, rate_hz: float, actor: str) -> dict:
+        if (
+            isinstance(rate_hz, bool)
+            or not isinstance(rate_hz, (int, float))
+            or not math.isfinite(rate_hz)
+        ):
+            raise ValueError("rate_hz must be a finite number")
+        normalized = round(float(rate_hz), 3)
+        if not (MIN_RATE_HZ <= normalized <= MAX_RATE_HZ):
+            raise ValueError(f"rate_hz must be between {MIN_RATE_HZ} and {MAX_RATE_HZ}")
+        with self._rate_lock:
+            self._rate_hz = normalized
+            self._rate_updated_at = utc()
+            self._rate_controlled_by = actor
+            self._reschedule_pending = True
+            snapshot = {
+                "rate_hz": self._rate_hz,
+                "min_rate_hz": MIN_RATE_HZ,
+                "max_rate_hz": MAX_RATE_HZ,
+                "updated_at": self._rate_updated_at,
+                "last_controlled_by": self._rate_controlled_by,
+                "source": "SIMULATOR_CONTROL",
+            }
+        self.wake_event.set()
+        return snapshot
 
     @property
     def records(self):
@@ -196,11 +243,18 @@ class SensorEngine:
 
     def tick(self, *, generate=True):
         now = time.monotonic()
-        interval = self.settings.interval_ms / 1000 / self.settings.speed
+        with self._rate_lock:
+            interval = 1.0 / self._rate_hz
+            reschedule = self._reschedule_pending
+            self._reschedule_pending = False
         due_machines = []
-        total = len(self.machine_ids)
+        total = max(1, len(self.machine_ids))
         for i, machine_id in enumerate(self.machine_ids):
-            deadline = self.deadlines.setdefault(machine_id, now + i * interval / total)
+            if reschedule:
+                deadline = now + i * interval / total
+                self.deadlines[machine_id] = deadline
+            else:
+                deadline = self.deadlines.setdefault(machine_id, now + i * interval / total)
             if generate and now >= deadline:
                 due_machines.append(machine_id)
                 next_deadline = deadline + interval

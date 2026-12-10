@@ -446,6 +446,114 @@ paths:
               $ref: ../schemas/runtime.schema.json#/$defs/ScenarioCommand
       security:
       - BearerAuth: []
+  /api/v1/simulator/rate:
+    get:
+      operationId: getSimulatorRate
+      summary: Read current fleet sampling rate (Hz per machine)
+      description: 'Dynamic sampling rate control for simulator throughput scaling without restarting or resetting sequence_number.'
+      x-maintai-roles:
+      - SIMULATOR_OPERATOR
+      - ADMIN
+      responses:
+        '401':
+          description: Missing or invalid credential.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '403':
+          description: Insufficient permission.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '429':
+          description: Admission limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '200':
+          description: Current active sampling rate state.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/simulator-rate.schema.json#/$defs/RateState
+              example:
+                rate_hz: 1.0
+                min_rate_hz: 0.2
+                max_rate_hz: 10.0
+                updated_at: '2026-12-10T00:00:00Z'
+                last_controlled_by: system
+                source: SIMULATOR_CONTROL
+      security:
+      - BearerAuth: []
+    put:
+      operationId: setSimulatorRate
+      summary: Update active fleet sampling rate (Hz per machine)
+      description: 'Adjusts generation interval dynamically without interrupting MQTT connections or resetting sequence_number.'
+      x-maintai-roles:
+      - SIMULATOR_OPERATOR
+      - ADMIN
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: false
+        schema: *id002
+      responses:
+        '400':
+          description: Malformed JSON request.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '401':
+          description: Missing or invalid credential.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '403':
+          description: Insufficient permission.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '422':
+          description: Invalid rate value or payload.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '429':
+          description: Admission limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/runtime.schema.json#/$defs/Error
+        '200':
+          description: Updated sampling rate state.
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/simulator-rate.schema.json#/$defs/RateState
+              example:
+                rate_hz: 2.0
+                min_rate_hz: 0.2
+                max_rate_hz: 10.0
+                updated_at: '2026-12-10T00:05:00Z'
+                last_controlled_by: operator-1
+                source: SIMULATOR_CONTROL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../schemas/simulator-rate.schema.json#/$defs/RateCommand
+            example:
+              rate_hz: 2.0
+      security:
+      - BearerAuth: []
 components:
   securitySchemes:
     BearerAuth:

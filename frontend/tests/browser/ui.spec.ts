@@ -56,6 +56,9 @@ test("demo Fleet opens independent telemetry prediction and processing panels", 
   await expect(
     page.getByRole("heading", { name: "Tổng quan thiết bị" }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("list", { name: "Chú giải màu trạng thái" }),
+  ).toBeVisible();
   await page.getByRole("link", { name: "Xem M-001" }).click();
   await expect(
     page.getByRole("heading", { name: "Live Telemetry" }),
@@ -119,6 +122,7 @@ test("Physical Guardrails and click-to-plot Feature Trends work in Fleet and Mac
   page,
 }) => {
   await page.goto("/machines");
+  await page.getByRole("button", { name: "Danh sách bảng" }).click();
   await expect(
     page.getByRole("columnheader", { name: "Physical Guardrail" }),
   ).toBeVisible();

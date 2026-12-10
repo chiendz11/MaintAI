@@ -1,5 +1,11 @@
 import { ApiError } from "./api";
-import type { Action, CommandEntry, ControlApi, ControlState } from "./types";
+import type {
+  Action,
+  CommandEntry,
+  ControlApi,
+  ControlState,
+  RateState,
+} from "./types";
 
 export interface Snapshot {
   machines: ControlState[];
@@ -8,6 +14,9 @@ export interface Snapshot {
   syncing: boolean;
   lastSync: number | null;
   journal: CommandEntry[];
+  rate: RateState | null;
+  rateSupported: boolean;
+  rateUpdating: boolean;
   notice: { kind: "error" | "warning" | "info"; text: string } | null;
 }
 export interface StorageLike {
@@ -70,6 +79,9 @@ export class SimulatorController {
       syncing: false,
       lastSync: null,
       journal: restore(storage, storageKey),
+      rate: null,
+      rateSupported: Boolean(api.getRate && api.setRate),
+      rateUpdating: false,
       notice: null,
     };
   }
@@ -168,6 +180,22 @@ export class SimulatorController {
       )
         ? this.state.selectedId
         : (machines[0]?.machine_id ?? "");
+      let rate = this.state.rate;
+      let rateSupported = this.state.rateSupported;
+      if (this.api.getRate) {
+        try {
+          rate = await this.api.getRate();
+          rateSupported = true;
+        } catch (rateError) {
+          if (
+            rateError instanceof ApiError &&
+            (rateError.status === 404 || rateError.status === 405)
+          ) {
+            rateSupported = false;
+            rate = null;
+          }
+        }
+      }
       this.update({
         machines,
         selectedId,
@@ -175,6 +203,8 @@ export class SimulatorController {
           machines.map((m) => [m.machine_id, now]),
         ),
         lastSync: now,
+        rate,
+        rateSupported,
         notice: null,
       });
     } catch (error) {
@@ -184,6 +214,40 @@ export class SimulatorController {
       this.update({ notice: { kind: "error", text: this.errorNotice(error) } });
     } finally {
       this.update({ syncing: false });
+    }
+  }
+  async setRate(rateHz: number) {
+    if (!this.api.setRate || this.state.rateUpdating) return;
+    this.update({ rateUpdating: true });
+    try {
+      const updated = await this.api.setRate(rateHz, crypto.randomUUID());
+      this.update({
+        rate: updated,
+        rateSupported: true,
+        notice: {
+          kind: "info",
+          text: `Đã cập nhật tốc độ phát dữ liệu: ${updated.rate_hz} Hz/máy.`,
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.status === 404 || error.status === 405)
+      ) {
+        this.update({
+          rateSupported: false,
+          notice: {
+            kind: "warning",
+            text: "Control API hiện tại chưa bật endpoint điều chỉnh tốc độ.",
+          },
+        });
+      } else {
+        this.update({
+          notice: { kind: "error", text: this.errorNotice(error) },
+        });
+      }
+    } finally {
+      this.update({ rateUpdating: false });
     }
   }
   async reconcile(machineId: string) {

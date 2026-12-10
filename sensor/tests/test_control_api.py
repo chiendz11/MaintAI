@@ -17,11 +17,17 @@ from simulator.settings import RuntimeSettings
 SCHEMA = json.loads(
     (Path(__file__).resolve().parents[2] / "contracts/v1.3/schemas/runtime.schema.json").read_text()
 )["$defs"]
+RATE_SCHEMA = json.loads(
+    (
+        Path(__file__).resolve().parents[2] / "contracts/v1.3/schemas/simulator-rate.schema.json"
+    ).read_text()
+)["$defs"]
 BASE = "/api/v1/simulator/machines"
 
 
 def validate(name, value):
-    root = {"$defs": SCHEMA, "$ref": f"#/$defs/{name}"}
+    defs = {**SCHEMA, **RATE_SCHEMA}
+    root = {"$defs": defs, "$ref": f"#/$defs/{name}"}
     Draft202012Validator(root, format_checker=FormatChecker()).validate(value)
 
 
@@ -237,3 +243,63 @@ def test_signed_jwt_still_requires_claims_and_permissions(runtime_settings, chan
 def test_unsafe_runtime_configuration_fails_closed(runtime_settings, changes):
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate({**runtime_settings.model_dump(), **changes})
+
+
+def test_dynamic_rate_endpoint_validates_updates_and_preserves_sequences(api):
+    client, engine = api
+    before = client.get("/api/v1/simulator/rate")
+    assert before.status_code == 200
+    validate("RateState", before.json())
+    assert before.json()["rate_hz"] == min(
+        10.0, round(1000.0 * engine.settings.speed / engine.settings.interval_ms, 3)
+    )
+
+    # Generate initial reading to establish sequence_number
+    ev1 = engine.generate_once("M-001")
+    assert ev1 is not None and ev1["sequence_number"] == 1
+
+    updated = client.put(
+        "/api/v1/simulator/rate",
+        headers={"Idempotency-Key": "rate-1"},
+        json={"rate_hz": 4.0},
+    )
+    assert updated.status_code == 200
+    validate("RateState", updated.json())
+    assert updated.json()["rate_hz"] == 4.0
+    assert updated.json()["last_controlled_by"] == "local-operator"
+    assert client.get("/api/v1/simulator/rate").json()["rate_hz"] == 4.0
+
+    # Tick adjusts deadlines cleanly without resetting monotonic sequence_number
+    engine.tick()
+    ev2 = engine.generate_once("M-001")
+    assert ev2 is not None and ev2["sequence_number"] >= 2
+
+    # Invalid payloads return 422 / 400 and leave active rate unchanged
+    for bad_body in [
+        {},
+        {"rate_hz": True},
+        {"rate_hz": 0.1},
+        {"rate_hz": 12.0},
+        {"rate_hz": 2.0, "extra": 1},
+    ]:
+        bad = client.put("/api/v1/simulator/rate", json=bad_body)
+        assert bad.status_code == 422
+        validate("Error", bad.json())
+    assert client.get("/api/v1/simulator/rate").json()["rate_hz"] == 4.0
+
+
+def test_dynamic_rate_requires_authenticated_operator(runtime_settings):
+    engine = SensorEngine(runtime_settings)
+    with TestClient(
+        base_url="http://127.0.0.1",
+        app=create_app(runtime_settings, engine=engine, verifier=ScopeVerifier(), background=False),
+    ) as client:
+        assert client.get("/api/v1/simulator/rate").status_code == 401
+        assert client.put("/api/v1/simulator/rate", json={"rate_hz": 2.0}).status_code == 401
+        res = client.put(
+            "/api/v1/simulator/rate",
+            headers={"Authorization": "Bearer operator"},
+            json={"rate_hz": 2.0},
+        )
+        assert res.status_code == 200
+        assert res.json()["rate_hz"] == 2.0
