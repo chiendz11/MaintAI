@@ -122,7 +122,7 @@ def _dump_kustomization(kust: dict) -> str:
     return yaml.safe_dump(kust, sort_keys=False, width=120)
 
 
-def ensure_shadow_hpa(hpa_text: str) -> tuple[str, bool]:
+def ensure_shadow_hpa(hpa_text: str, *, namespace: str = "maintai-local") -> tuple[str, bool]:
     docs = [d for d in yaml.safe_load_all(hpa_text) if isinstance(d, dict)]
     if any(d.get("metadata", {}).get("name") == "ml-service-shadow-hpa" for d in docs):
         return hpa_text, False
@@ -130,7 +130,7 @@ def ensure_shadow_hpa(hpa_text: str) -> tuple[str, bool]:
         {
             "apiVersion": "autoscaling/v2",
             "kind": "HorizontalPodAutoscaler",
-            "metadata": {"name": "ml-service-shadow-hpa", "namespace": "maintai-local"},
+            "metadata": {"name": "ml-service-shadow-hpa", "namespace": namespace},
             "spec": {
                 "scaleTargetRef": {
                     "apiVersion": "apps/v1",
@@ -161,6 +161,7 @@ def update_shadow_kustomization(
     artifacts: list[dict[str, str]],
     model_version: str,
     producer_git_sha: str,
+    environment: str = "local",
 ) -> str:
     kust = yaml.safe_load(kustomization_text)
     if not isinstance(kust, dict):
@@ -178,15 +179,18 @@ def update_shadow_kustomization(
     shadow_cfg = _find_generator(kust, "ml-service-shadow-config")
     _set_literal(shadow_cfg, "MODEL_DIR", model_dir)
     _set_literal(shadow_cfg, "SERVICE_ROLE", "shadow")
-    _set_literal(shadow_cfg, "S3_ENDPOINT_URL", "http://minio:9000")
+    if environment == "local":
+        _set_literal(shadow_cfg, "S3_ENDPOINT_URL", "http://minio:9000")
     if producer_git_sha:
         _set_literal(shadow_cfg, "PRODUCER_GIT_SHA", producer_git_sha)
 
-    proc_cfg = _find_generator(kust, "processing-worker-config")
-    _set_literal(proc_cfg, "ML_BASE_URL", "http://ml-service-mirror:8001")
-
-    _ensure_resource(kust, "ml-service-shadow.yaml", before="business-edge.yaml")
-    _ensure_resource(kust, "ml-traffic-mirror.yaml", before="business-edge.yaml")
+    if environment == "local":
+        proc_cfg = _find_generator(kust, "processing-worker-config")
+        _set_literal(proc_cfg, "ML_BASE_URL", "http://ml-service-mirror:8001")
+        _ensure_resource(kust, "ml-service-shadow.yaml", before="business-edge.yaml")
+        _ensure_resource(kust, "ml-traffic-mirror.yaml", before="business-edge.yaml")
+    else:
+        _ensure_resource(kust, "ml-service-shadow.yaml")
     return _dump_kustomization(kust)
 
 
@@ -195,6 +199,7 @@ def promote_shadow_to_champion(
     hpa_text: str,
     *,
     decommission_shadow: bool = True,
+    environment: str = "local",
 ) -> tuple[str, str, dict]:
     kust = yaml.safe_load(kustomization_text)
     if not isinstance(kust, dict):
@@ -230,9 +235,10 @@ def promote_shadow_to_champion(
     if shadow_git_sha:
         _set_literal(champion_cfg_entry, "PRODUCER_GIT_SHA", shadow_git_sha)
 
-    proc_cfg = _find_generator(kust, "processing-worker-config")
     if decommission_shadow:
-        _set_literal(proc_cfg, "ML_BASE_URL", "http://ml-service:8001")
+        if environment == "local":
+            proc_cfg = _find_generator(kust, "processing-worker-config")
+            _set_literal(proc_cfg, "ML_BASE_URL", "http://ml-service:8001")
         _remove_resource(kust, "ml-service-shadow.yaml")
         _remove_resource(kust, "ml-traffic-mirror.yaml")
 
@@ -247,6 +253,7 @@ def promote_shadow_to_champion(
         updated_hpa = hpa_text
 
     summary = {
+        "environment": environment,
         "promoted_model_dir": model_dir,
         "model_version": Path(model_dir).name,
         "producer_git_sha": shadow_git_sha or "",
