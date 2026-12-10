@@ -58,6 +58,10 @@ class Settings:
     host: str
     port: int
     history: HistorySettings | None = None
+    oidc_provider: str = "oidc"
+    m2m_client_id: str | None = None
+    m2m_required_scope: str | None = None
+    default_machines: frozenset[str] = frozenset()
 
     @classmethod
     def from_env(cls, env=None):
@@ -103,6 +107,28 @@ class Settings:
                 raise ValueError("Local test issuer/JWKS must use loopback")
             if not local and url.scheme != "https":
                 raise ValueError("Shared OIDC requires HTTPS")
+        oidc_provider = env.get("PROCESSING_READ_OIDC_PROVIDER", "oidc").strip()
+        if oidc_provider not in {"oidc", "cognito"}:
+            raise ValueError("Unsupported Processing Read API OIDC provider")
+        m2m_client_id = env.get("PROCESSING_READ_M2M_CLIENT_ID", "").strip() or None
+        m2m_required_scope = env.get("PROCESSING_READ_M2M_REQUIRED_SCOPE", "").strip() or None
+        if bool(m2m_client_id) != bool(m2m_required_scope):
+            raise ValueError("M2M verification requires both client_id and required_scope")
+        raw_default_machines = env.get("PROCESSING_READ_DEFAULT_MACHINES")
+        if raw_default_machines is None:
+            default_machines = frozenset()
+        else:
+            items = [item.strip() for item in raw_default_machines.split(",")]
+            if not items or any(not item or item == "*" or "\x00" in item for item in items):
+                raise ValueError("Invalid explicit PROCESSING_READ_DEFAULT_MACHINES")
+            default_machines = frozenset(items)
+        if m2m_client_id is not None and not default_machines:
+            raise ValueError("M2M verification requires explicit default_machines")
+        if oidc_provider == "cognito" and (m2m_client_id is None or not default_machines):
+            raise ValueError(
+                "Cognito verification requires explicit M2M client_id, "
+                "required_scope and default_machines"
+            )
         return cls(
             db,
             issuer,
@@ -113,4 +139,8 @@ class Settings:
             host,
             port,
             HistorySettings.from_env(env, db, local=local),
+            oidc_provider,
+            m2m_client_id,
+            m2m_required_scope,
+            default_machines,
         )

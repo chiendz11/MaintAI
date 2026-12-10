@@ -46,6 +46,10 @@ def main(argv=None):
             roles_claim=settings.roles_claim,
             machines_claim=settings.machines_claim,
             fetch_jwks=jwks_fetcher(settings.jwks_url),
+            provider=settings.oidc_provider,
+            m2m_client_id=settings.m2m_client_id,
+            m2m_required_scope=settings.m2m_required_scope,
+            default_machines=settings.default_machines,
         )
         try:
             uvicorn.run(

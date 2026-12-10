@@ -51,6 +51,17 @@ def jwks_fetcher(url):
     return lambda: asyncio.run(fetch_async())
 
 
+def _parse_machines_list(values) -> frozenset[str]:
+    if isinstance(values, (str, bytes)):
+        raise ValueError("Machines must be a collection of machine identifiers")
+    parsed = []
+    for item in values:
+        if not isinstance(item, str) or not item or item == "*" or "\x00" in item:
+            raise ValueError("Invalid machine identifier")
+        parsed.append(item)
+    return frozenset(parsed)
+
+
 class IdentityVerifier:
     def __init__(
         self,
@@ -62,17 +73,40 @@ class IdentityVerifier:
         fetch_jwks,
         cache_seconds=300,
         clock=time.monotonic,
+        provider="oidc",
+        m2m_client_id=None,
+        m2m_required_scope=None,
+        default_machines=(),
     ):
         if not all(
             isinstance(v, str) and v.strip()
             for v in (issuer, audience, roles_claim, machines_claim)
         ):
             raise ValueError("Explicit issuer, audience and claim mapping are required")
+        if provider not in {"oidc", "cognito"}:
+            raise ValueError("Unsupported OIDC provider")
+        if m2m_client_id is not None and (
+            not isinstance(m2m_client_id, str) or not m2m_client_id.strip()
+        ):
+            raise ValueError("M2M client_id must be a non-empty string")
+        if m2m_required_scope is not None and (
+            not isinstance(m2m_required_scope, str) or not m2m_required_scope.strip()
+        ):
+            raise ValueError("M2M required scope must be a non-empty string")
+        if bool(m2m_client_id) != bool(m2m_required_scope):
+            raise ValueError("M2M verification requires both client_id and required_scope")
+        parsed_default_machines = _parse_machines_list(default_machines)
+        if m2m_client_id is not None and not parsed_default_machines:
+            raise ValueError("M2M verification requires explicit default_machines")
         if type(cache_seconds) is not int or not 1 <= cache_seconds <= 3600:
             raise ValueError("JWKS cache must have a bounded lifetime")
         self.issuer, self.audience = issuer, audience
         self.roles_claim, self.machines_claim = roles_claim, machines_claim
         self.fetch_jwks, self.cache_seconds, self.clock = fetch_jwks, cache_seconds, clock
+        self.provider = provider
+        self.m2m_client_id = m2m_client_id
+        self.m2m_required_scope = m2m_required_scope
+        self.default_machines = parsed_default_machines
         self._keys, self._fetched_at, self._last_attempt = [], float("-inf"), float("-inf")
         self._lock = threading.Lock()
 
@@ -131,29 +165,75 @@ class IdentityVerifier:
                 matches = [key for key in self._load(force=True) if key.key_id == header["kid"]]
             if len(matches) != 1:
                 raise RegistryFailure(401, "UNAUTHORIZED")
-            claims = jwt.decode(
-                parts[1],
-                matches[0].key,
-                algorithms=["RS256"],
-                issuer=self.issuer,
-                audience=self.audience,
-                options={"require": ["exp", "iss", "aud", "sub"]},
-            )
+            decode_kwargs = {
+                "algorithms": ["RS256"],
+                "issuer": self.issuer,
+            }
+            if self.provider == "cognito":
+                decode_kwargs["options"] = {"require": ["exp", "iss", "sub"], "verify_aud": False}
+            else:
+                decode_kwargs["audience"] = self.audience
+                decode_kwargs["options"] = {"require": ["exp", "iss", "aud", "sub"]}
+            claims = jwt.decode(parts[1], matches[0].key, **decode_kwargs)
             subject = claims["sub"]
             expiry = claims["exp"]
             if type(expiry) not in (int, float) or not math.isfinite(expiry):
                 raise RegistryFailure(401, "UNAUTHORIZED")
             if not isinstance(subject, str) or not 1 <= len(subject) <= 256:
                 raise RegistryFailure(401, "UNAUTHORIZED")
+            if self.provider == "cognito":
+                if claims.get("token_use") != "access":
+                    raise RegistryFailure(401, "UNAUTHORIZED")
+                client_id = claims.get("client_id")
+                if not isinstance(client_id, str) or not client_id.strip():
+                    raise RegistryFailure(401, "UNAUTHORIZED")
         except (jwt.PyJWTError, ValueError, TypeError, KeyError, OverflowError):
             raise RegistryFailure(401, "UNAUTHORIZED") from None
+
+        expected_roles = (
+            {"VIEWER", "TECHNICIAN", "ADMIN"} if allowed_roles is None else allowed_roles
+        )
+        if self.provider == "cognito":
+            if self.m2m_client_id is not None and client_id == self.m2m_client_id:
+                scope = claims.get("scope", "")
+                if not isinstance(scope, str) or self.m2m_required_scope not in scope.split():
+                    raise RegistryFailure(403, "FORBIDDEN")
+                if allowed_roles is not None:
+                    raise RegistryFailure(403, "FORBIDDEN")
+                return Identity(
+                    subject,
+                    self.default_machines,
+                    float(expiry),
+                    frozenset({"REGISTRY_READER"}),
+                )
+            if client_id == self.audience:
+                roles = claims.get(self.roles_claim)
+                if (
+                    not isinstance(roles, list)
+                    or not all(isinstance(r, str) for r in roles)
+                    or not set(roles).intersection(expected_roles)
+                ):
+                    raise RegistryFailure(403, "FORBIDDEN")
+                machines = claims.get(self.machines_claim)
+                if machines is None:
+                    if not self.default_machines:
+                        raise RegistryFailure(403, "FORBIDDEN")
+                    resolved_machines = self.default_machines
+                else:
+                    if not isinstance(machines, list) or not machines:
+                        raise RegistryFailure(403, "FORBIDDEN")
+                    try:
+                        resolved_machines = _parse_machines_list(machines)
+                    except ValueError:
+                        raise RegistryFailure(403, "FORBIDDEN") from None
+                return Identity(subject, resolved_machines, float(expiry), frozenset(roles))
+            raise RegistryFailure(401, "UNAUTHORIZED")
+
         roles, machines = claims.get(self.roles_claim), claims.get(self.machines_claim)
         if (
             not isinstance(roles, list)
             or not all(isinstance(r, str) for r in roles)
-            or not set(roles).intersection(
-                {"VIEWER", "TECHNICIAN", "ADMIN"} if allowed_roles is None else allowed_roles
-            )
+            or not set(roles).intersection(expected_roles)
             or not isinstance(machines, list)
             or not machines
             or not all(isinstance(m, str) and m and m != "*" and "\x00" not in m for m in machines)

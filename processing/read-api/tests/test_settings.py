@@ -52,3 +52,33 @@ def test_read_api_accepts_rfc6761_localhost_subdomain_issuer():
         }
     )
     assert settings.issuer == "https://auth.maintai.localhost/realms/maintai"
+
+
+def test_read_api_cognito_m2m_requires_explicit_client_scope_and_machines():
+    from processing_read_api.config import Settings
+
+    settings = Settings.from_env(
+        {
+            **environment(),
+            "PROCESSING_READ_OIDC_PROVIDER": "cognito",
+            "PROCESSING_READ_M2M_CLIENT_ID": "m2m-processing",
+            "PROCESSING_READ_M2M_REQUIRED_SCOPE": "https://api.test/processing:read",
+            "PROCESSING_READ_DEFAULT_MACHINES": "M-001,M-002",
+        }
+    )
+    assert settings.oidc_provider == "cognito"
+    assert settings.m2m_client_id == "m2m-processing"
+    assert settings.m2m_required_scope == "https://api.test/processing:read"
+    assert settings.default_machines == frozenset({"M-001", "M-002"})
+
+    for bad in (
+        {"PROCESSING_READ_OIDC_PROVIDER": "cognito"},
+        {
+            "PROCESSING_READ_OIDC_PROVIDER": "cognito",
+            "PROCESSING_READ_M2M_CLIENT_ID": "m2m-processing",
+            "PROCESSING_READ_M2M_REQUIRED_SCOPE": "https://api.test/processing:read",
+            "PROCESSING_READ_DEFAULT_MACHINES": "*",
+        },
+    ):
+        with pytest.raises(ValueError):
+            Settings.from_env({**environment(), **bad})
