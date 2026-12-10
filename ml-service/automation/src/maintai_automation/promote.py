@@ -9,9 +9,7 @@ from pathlib import Path
 
 from maintai_automation.github_pr import GitHubPullRequestClient
 from maintai_automation.gitops_yaml import promote_shadow_to_champion
-
-KUSTOMIZATION_PATH = "environments/local/apps/kustomization.yaml"
-HPA_PATH = "environments/local/apps/hpa.yaml"
+from maintai_automation.publish import ENV_CONFIG, resolve_environment
 
 
 def format_promote_pr_body(summary: dict) -> str:
@@ -38,20 +36,27 @@ def run_promote_shadow(
     *,
     gitops_repo: str = "chiendz11/MaintAI-gitops",
     base_branch: str = "main",
+    environment: str = "local",
     decommission_shadow: bool = True,
     dry_run: bool = False,
     github_client: GitHubPullRequestClient | None = None,
     local_gitops_dir: Path | None = None,
 ) -> dict:
+    env = resolve_environment(environment)
+    cfg = ENV_CONFIG[env]
+    kust_rel = cfg["kustomization"]
+    hpa_rel = cfg["hpa"]
+
     if local_gitops_dir is not None:
-        kust_file = local_gitops_dir / KUSTOMIZATION_PATH
-        hpa_file = local_gitops_dir / HPA_PATH
+        kust_file = local_gitops_dir / kust_rel
+        hpa_file = local_gitops_dir / hpa_rel
         updated_kust, updated_hpa, summary = promote_shadow_to_champion(
             kust_file.read_text(encoding="utf-8"),
             hpa_file.read_text(encoding="utf-8"),
             decommission_shadow=decommission_shadow,
+            environment=env,
         )
-        pr_title = f"mlops(local): promote {summary['model_version']} to Champion"
+        pr_title = f"{cfg['prefix']}: promote {summary['model_version']} to Champion"
         pr_body = format_promote_pr_body(summary)
         if not dry_run:
             kust_file.write_text(updated_kust, encoding="utf-8")
@@ -59,6 +64,7 @@ def run_promote_shadow(
                 hpa_file.write_text(updated_hpa, encoding="utf-8")
         return {
             "mode": "local",
+            "environment": env,
             "title": pr_title,
             "body": pr_body,
             "summary": summary,
@@ -68,21 +74,23 @@ def run_promote_shadow(
 
     gh = github_client or GitHubPullRequestClient()
     base_sha = gh.get_branch_sha(gitops_repo, base_branch)
-    kust_text, kust_sha = gh.get_file(gitops_repo, KUSTOMIZATION_PATH, ref=base_branch)
-    hpa_text, hpa_sha = gh.get_file(gitops_repo, HPA_PATH, ref=base_branch)
+    kust_text, kust_sha = gh.get_file(gitops_repo, kust_rel, ref=base_branch)
+    hpa_text, hpa_sha = gh.get_file(gitops_repo, hpa_rel, ref=base_branch)
 
     updated_kust, updated_hpa, summary = promote_shadow_to_champion(
         kust_text,
         hpa_text,
         decommission_shadow=decommission_shadow,
+        environment=env,
     )
-    pr_title = f"mlops(local): promote {summary['model_version']} to Champion"
+    pr_title = f"{cfg['prefix']}: promote {summary['model_version']} to Champion"
     pr_body = format_promote_pr_body(summary)
-    branch_name = f"mlops/promote-{summary['model_version']}-{int(time.time())}"
+    branch_name = f"mlops/{env}-promote-{summary['model_version']}-{int(time.time())}"
 
     if dry_run:
         return {
             "mode": "dry-run",
+            "environment": env,
             "branch": branch_name,
             "title": pr_title,
             "body": pr_body,
@@ -94,7 +102,7 @@ def run_promote_shadow(
     gh.create_branch(gitops_repo, branch_name, from_sha=base_sha)
     gh.update_file(
         gitops_repo,
-        KUSTOMIZATION_PATH,
+        kust_rel,
         content=updated_kust,
         message=f"mlops(promote): switch ml-service Champion to {summary['model_version']}",
         branch=branch_name,
@@ -103,7 +111,7 @@ def run_promote_shadow(
     if decommission_shadow and updated_hpa != hpa_text:
         gh.update_file(
             gitops_repo,
-            HPA_PATH,
+            hpa_rel,
             content=updated_hpa,
             message=(
                 "mlops(promote): decommission ml-service-shadow HPA "
@@ -121,6 +129,7 @@ def run_promote_shadow(
     )
     return {
         "mode": "pr",
+        "environment": env,
         "branch": branch_name,
         "pr_url": pr.get("html_url"),
         "pr_number": pr.get("number"),
@@ -135,6 +144,11 @@ def register_parser(subparsers) -> None:
     parser.add_argument("--gitops-repo", default="chiendz11/MaintAI-gitops")
     parser.add_argument("--base-branch", default="main")
     parser.add_argument(
+        "--environment",
+        choices=("local", "production"),
+        default="local",
+    )
+    parser.add_argument(
         "--decommission-shadow",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -148,6 +162,7 @@ def run_cli(args: argparse.Namespace) -> int:
     result = run_promote_shadow(
         gitops_repo=args.gitops_repo,
         base_branch=args.base_branch,
+        environment=args.environment,
         decommission_shadow=args.decommission_shadow,
         dry_run=args.dry_run,
         local_gitops_dir=args.local_gitops_dir,

@@ -246,3 +246,53 @@ class PublishAndPromoteTest(unittest.TestCase):
             rc = run_cli(args)
         self.assertEqual(rc, 0)
         self.assertTrue(mock_pub.call_args.kwargs["dry_run"])
+
+    def test_production_publish_and_promote_targets_prod_workloads(self):
+        prod_sample_kust = SAMPLE_KUST.replace(
+            "namespace: maintai-local", "namespace: maintai"
+        ).replace("      - S3_ENDPOINT_URL=http://minio:9000\n", "")
+        client, repo_files, prs, _branches = _mock_github(
+            {
+                "environments/production/workloads/kustomization.yaml": prod_sample_kust,
+                "environments/production/workloads/hpa.yaml": SAMPLE_HPA.replace(
+                    "namespace: maintai-local", "namespace: maintai"
+                ),
+            }
+        )
+        gh = GitHubPullRequestClient(token="ghp_testtoken", client=client)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = Path(tmp)
+            ctx_path = slot / "context.json"
+            ctx_path.write_text(json.dumps({"environment": "production"}), encoding="utf-8")
+            (slot / "published-artifacts.json").write_text(
+                json.dumps(_published_fixture()), encoding="utf-8"
+            )
+            res1 = publish_shadow_pr(
+                directory=slot,
+                release_context_path=ctx_path,
+                github_client=gh,
+            )
+
+        self.assertEqual(res1["environment"], "production")
+        self.assertEqual(res1["pr_number"], 1)
+        self.assertTrue(prs[0]["title"].startswith("mlops(prod):"))
+        prod_kust = yaml.safe_load(
+            repo_files["environments/production/workloads/kustomization.yaml"]
+        )
+        shadow_cfg = _cm_literals(prod_kust, "ml-service-shadow-config")
+        self.assertNotIn("S3_ENDPOINT_URL", shadow_cfg)
+
+        res2 = run_promote_shadow(
+            environment="production",
+            decommission_shadow=True,
+            github_client=gh,
+        )
+        self.assertEqual(res2["environment"], "production")
+        self.assertTrue(prs[1]["title"].startswith("mlops(prod):"))
+        prod_after_promote = yaml.safe_load(
+            repo_files["environments/production/workloads/kustomization.yaml"]
+        )
+        self.assertNotIn("ml-service-shadow.yaml", prod_after_promote["resources"])
+        champ_cfg = _cm_literals(prod_after_promote, "ml-service-config")
+        self.assertEqual(champ_cfg["MODEL_DIR"], "/local/models/hgb-interactions-1234abcd")
