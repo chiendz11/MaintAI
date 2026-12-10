@@ -80,6 +80,7 @@ Các tài liệu hướng dẫn thực hành triển khai và chạy hệ thốn
 | **[LOCAL_DEMO_GUIDE.md](operations/LOCAL_DEMO_GUIDE.md)** | **Sổ tay thực chiến khởi động, vòng đời cụm `k3d` và đặc tả `LOCAL-K3D-01`** bằng Terraform (`make tf-apply`), Mosquitto MQTT + KServe/Knative KPA local, Argo CD PreSync Hooks và E2E Walkthrough. | Tất cả thành viên |
 | **[DEVOPS_FRAMEWORK_AND_OPERATIONS_GUIDE.md](operations/DEVOPS_FRAMEWORK_AND_OPERATIONS_GUIDE.md)** | **Khung chuẩn hóa DevOps 4-tier toàn diện** (`MaintAI`, `MaintAI-gitops`, `Maint-infrastructure`, `MaintAI-system-tests`), LocalStack + ESO, Ingress ALB, HPA, Observability và kịch bản Rolling Update/Rollback CI/CD. | DevOps, SRE, Platform |
 | **[LOCAL_DEMO_PREPARATION.md](operations/LOCAL_DEMO_PREPARATION.md)** | **Quy trình `LOCAL-DEMO-01`** chuẩn bị Model Identity (không MLflow), Groq Secret, seed tri thức pgvector/MiniLM và bounded prefetch SDK 0.3.1. | AI Engineer, Platform |
+| **[AWS_PRODUCTION_PRACTICE_RUNBOOK.md](operations/AWS_PRODUCTION_PRACTICE_RUNBOOK.md)** | **Sổ tay thực hành AWS Production** (lấy secrets ASM/Cognito/Grafana, App Rollout CI->CD GHCR->ECR->Image Updater, Scale Way 3b, Drift Worker & Model Rollout end-to-end). | DevOps, AI/ML, Operations |
 
 ---
 
