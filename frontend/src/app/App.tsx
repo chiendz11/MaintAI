@@ -28,6 +28,11 @@ function selectedMachine(): string | null {
     ? decodeURIComponent(location.pathname.slice("/machines/".length))
     : null;
 }
+function selectedFleetView(): "grid" | "table" {
+  return new URLSearchParams(location.search).get("view") === "table"
+    ? "table"
+    : "grid";
+}
 export function App({
   config,
   session,
@@ -36,6 +41,7 @@ export function App({
   session: Session;
 }) {
   const [machine, setMachine] = useState(selectedMachine),
+    [fleetView, setFleetView] = useState<"grid" | "table">(selectedFleetView),
     [status, setStatus] = useState<Connection>("OFFLINE");
   const [alertRoute, setAlertRoute] = useState(() =>
     location.pathname.startsWith("/alerts"),
@@ -70,6 +76,7 @@ export function App({
     const pop = () => {
       setMonitoringRoute(location.pathname === "/monitoring");
       setMachine(selectedMachine());
+      setFleetView(selectedFleetView());
       setAlertRoute(location.pathname.startsWith("/alerts"));
       setAlertId(
         location.pathname.startsWith("/alerts/")
@@ -80,18 +87,24 @@ export function App({
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
   }, []);
-  const navigate = useCallback((machine: string | null) => {
-    history.pushState(
-      null,
-      "",
-      machine === null ? "/machines" : "/machines/" + pathSegment(machine),
-    );
-    setMonitoringRoute(false);
-    setMachine(machine);
-    setAlertRoute(false);
-    setAlertId(null);
-    window.scrollTo(0, 0);
-  }, []);
+  const navigate = useCallback(
+    (machine: string | null, view: "grid" | "table" = "grid") => {
+      const targetUrl =
+        machine === null
+          ? view === "table"
+            ? "/machines?view=table"
+            : "/machines"
+          : "/machines/" + pathSegment(machine);
+      history.pushState(null, "", targetUrl);
+      setMonitoringRoute(false);
+      setMachine(machine);
+      if (machine === null) setFleetView(view);
+      setAlertRoute(false);
+      setAlertId(null);
+      window.scrollTo(0, 0);
+    },
+    [],
+  );
   useEffect(() => {
     if (session.authenticated && !expired && !machine) return watchAlerts(api);
   }, [api, session.authenticated, expired, machine]);
@@ -139,19 +152,30 @@ export function App({
         <nav>
           <button
             className={
-              !machine && !alertRoute && !monitoringRoute
+              !machine &&
+              !alertRoute &&
+              !monitoringRoute &&
+              fleetView === "grid"
                 ? "nav-item active"
                 : "nav-item"
             }
-            onClick={() => navigate(null)}
+            onClick={() => navigate(null, "grid")}
           >
             <CircleGauge size={19} />
             Tổng quan
             <ChevronRight size={15} />
           </button>
           <button
-            className={machine ? "nav-item active" : "nav-item"}
-            onClick={() => navigate(null)}
+            className={
+              machine ||
+              (!machine &&
+                !alertRoute &&
+                !monitoringRoute &&
+                fleetView === "table")
+                ? "nav-item active"
+                : "nav-item"
+            }
+            onClick={() => navigate(null, "table")}
           >
             <Boxes size={19} />
             Thiết bị
@@ -254,7 +278,13 @@ export function App({
               onOpenAlert={openAlert}
             />
           ) : (
-            <FleetPage api={api} open={navigate} />
+            <FleetPage
+              api={api}
+              open={(id) => navigate(id)}
+              openAlert={openAlert}
+              viewMode={fleetView}
+              onViewModeChange={(view) => navigate(null, view)}
+            />
           )}
           <footer className="page-footer">
             <span>MaintAI · Predictive maintenance</span>

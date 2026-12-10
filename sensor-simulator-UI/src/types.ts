@@ -12,6 +12,14 @@ export interface ControlList {
   items: ControlState[];
   as_of: string;
 }
+export interface RateState {
+  rate_hz: number;
+  min_rate_hz: number;
+  max_rate_hz: number;
+  updated_at: string;
+  last_controlled_by: string;
+  source: "SIMULATOR_CONTROL";
+}
 export type Action = "pause" | "resume" | "scenario";
 export interface Command {
   id: string;
@@ -30,6 +38,8 @@ export interface ControlApi {
   list(): Promise<ControlList>;
   get(machineId: string): Promise<ControlState>;
   execute(command: Command): Promise<ControlState>;
+  getRate?(): Promise<RateState>;
+  setRate?(rateHz: number, idempotencyKey: string): Promise<RateState>;
 }
 export const scenarios = [
   {

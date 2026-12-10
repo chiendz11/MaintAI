@@ -92,6 +92,7 @@ export function App({
   const [filter, setFilter] = useState("ALL");
   const [mobileNav, setMobileNav] = useState(false);
   const [rate, setRate] = useState(1);
+  const activeRate = state.rate?.rate_hz ?? rate;
   const [preview, setPreview] = useState<Record<string, Preview>>({});
   const [readings, setReadings] = useState<DemoReading[]>([]);
   const [tab, setTab] = useState<"commands" | "readings">("commands");
@@ -472,7 +473,7 @@ export function App({
               label={demo ? "Tốc độ preview" : "Nguồn trạng thái"}
               value={
                 demo
-                  ? (running * rate).toLocaleString("vi-VN")
+                  ? (running * activeRate).toLocaleString("vi-VN")
                   : hasSnapshot
                     ? stale
                       ? "STALE"
@@ -742,28 +743,64 @@ export function App({
                     UI.
                   </p>
                 )}
-              {demo ? (
-                <div className="demo-rate">
-                  <div>
-                    <label htmlFor="rate">Tốc độ preview demo</label>
-                    <strong>{rate} reading/s/máy</strong>
+              {demo || (state.rateSupported && state.rate) ? (
+                <div className="rate-control">
+                  <div className="rate-header">
+                    <div>
+                      <span className="rate-label">
+                        {demo
+                          ? "Tốc độ preview demo"
+                          : "Tốc độ phát dữ liệu (Sampling Rate)"}
+                      </span>
+                      <p className="rate-throughput">
+                        <strong>{activeRate} Hz/máy</strong> ·{" "}
+                        <span>
+                          {(running * activeRate).toLocaleString("vi-VN")}{" "}
+                          reading/s ({running} máy đang chạy)
+                        </span>
+                      </p>
+                    </div>
                   </div>
-                  <input
-                    id="rate"
-                    type="range"
-                    min="0.5"
-                    max="4"
-                    step="0.5"
-                    value={rate}
-                    onChange={(e) => setRate(Number(e.target.value))}
-                  />
-                  <p>Chỉ thay tốc độ preview trong trình duyệt.</p>
+                  <div
+                    className="rate-presets"
+                    role="group"
+                    aria-label="Chọn tốc độ lấy mẫu (Hz)"
+                  >
+                    {[0.5, 1, 2, 4, 5].map((preset) => {
+                      const active = Math.abs(activeRate - preset) < 0.01;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`rate-preset-btn ${active ? "active" : ""}`}
+                          aria-pressed={active}
+                          disabled={
+                            !session.authenticated ||
+                            state.rateUpdating ||
+                            (!demo && state.notice?.kind === "error")
+                          }
+                          onClick={() => {
+                            setRate(preset);
+                            void controller.setRate(preset);
+                          }}
+                        >
+                          {preset} Hz
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="rate-caption">
+                    {demo
+                      ? "Chỉ thay tốc độ preview trong trình duyệt."
+                      : "Điều chỉnh trực tiếp chu kỳ sinh reading ở backend mà không làm gián đoạn kết nối MQTT hay reset sequence_number."}
+                  </p>
                 </div>
               ) : (
                 <div className="capability-note">
                   <CircleHelp size={15} />
                   <span>
-                    API hiện chưa hỗ trợ thay tốc độ, counters hoặc preview.
+                    API hiện chưa hỗ trợ thay tốc độ hoặc chưa đồng bộ được
+                    /api/v1/simulator/rate.
                   </span>
                 </div>
               )}

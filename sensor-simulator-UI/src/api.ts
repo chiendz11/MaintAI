@@ -1,4 +1,10 @@
-import type { Command, ControlApi, ControlList, ControlState } from "./types";
+import type {
+  Command,
+  ControlApi,
+  ControlList,
+  ControlState,
+  RateState,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -76,6 +82,37 @@ export function parseList(v: unknown): ControlList {
     );
   return { items, as_of: v.as_of as string };
 }
+const rateKeys = [
+  "rate_hz",
+  "min_rate_hz",
+  "max_rate_hz",
+  "updated_at",
+  "last_controlled_by",
+  "source",
+];
+export function parseRate(v: unknown): RateState {
+  if (
+    !object(v) ||
+    Object.keys(v).some((k) => !rateKeys.includes(k)) ||
+    typeof v.rate_hz !== "number" ||
+    !Number.isFinite(v.rate_hz) ||
+    typeof v.min_rate_hz !== "number" ||
+    !Number.isFinite(v.min_rate_hz) ||
+    typeof v.max_rate_hz !== "number" ||
+    !Number.isFinite(v.max_rate_hz) ||
+    v.rate_hz < v.min_rate_hz ||
+    v.rate_hz > v.max_rate_hz ||
+    !date(v.updated_at) ||
+    !text(v.last_controlled_by) ||
+    v.source !== "SIMULATOR_CONTROL"
+  )
+    throw new ApiError(
+      0,
+      "INVALID_RESPONSE",
+      "Rate API trả dữ liệu không đúng contract.",
+    );
+  return v as unknown as RateState;
+}
 
 export class HttpControlApi implements ControlApi {
   constructor(
@@ -103,22 +140,19 @@ export class HttpControlApi implements ControlApi {
           if (csrf) headers["X-MaintAI-CSRF"] = csrf;
         }
       }
-      const response = await fetch(
-        `${this.baseUrl}/api/v1/simulator/machines${path}`,
-        {
-          method: command
-            ? command.action === "scenario"
-              ? "PUT"
-              : "POST"
-            : "GET",
-          headers,
-          body: command ? JSON.stringify(command.body) : undefined,
-          signal: abort.signal,
-          cache: "no-store",
-          credentials: isBff ? "same-origin" : "omit",
-          redirect: "error",
-        },
-      );
+      const response = await fetch(`${this.baseUrl}/api/v1/simulator${path}`, {
+        method: command
+          ? command.action === "scenario"
+            ? "PUT"
+            : "POST"
+          : "GET",
+        headers,
+        body: command ? JSON.stringify(command.body) : undefined,
+        signal: abort.signal,
+        cache: "no-store",
+        credentials: isBff ? "same-origin" : "omit",
+        redirect: "error",
+      });
       if (response.status !== 200) {
         const wait = response.headers.get("Retry-After");
         const retryAfterMs = wait
@@ -155,11 +189,11 @@ export class HttpControlApi implements ControlApi {
     }
   }
   async list() {
-    return parseList(await this.request(""));
+    return parseList(await this.request("/machines"));
   }
   async get(machineId: string) {
     const result = parseControl(
-      await this.request(`/${encodeURIComponent(machineId)}/control`),
+      await this.request(`/machines/${encodeURIComponent(machineId)}/control`),
     );
     if (result.machine_id !== machineId)
       throw new ApiError(0, "INVALID_RESPONSE", "Control API trả sai máy.");
@@ -168,7 +202,7 @@ export class HttpControlApi implements ControlApi {
   async execute(command: Command) {
     const result = parseControl(
       await this.request(
-        `/${encodeURIComponent(command.machineId)}/${command.action}`,
+        `/machines/${encodeURIComponent(command.machineId)}/${command.action}`,
         command,
       ),
     );
@@ -186,5 +220,57 @@ export class HttpControlApi implements ControlApi {
         "Phản hồi chưa xác nhận đúng lệnh điều khiển.",
       );
     return result;
+  }
+  async getRate() {
+    return parseRate(await this.request("/rate"));
+  }
+  async setRate(rateHz: number, idempotencyKey: string) {
+    const isBff = this.options.authMode === "bff";
+    const token = isBff ? undefined : await this.accessToken();
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), this.timeoutMs);
+    try {
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (isBff) {
+        const csrf = this.options.csrfToken?.();
+        if (csrf) headers["X-MaintAI-CSRF"] = csrf;
+      }
+      const response = await fetch(`${this.baseUrl}/api/v1/simulator/rate`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ rate_hz: rateHz }),
+        signal: abort.signal,
+        cache: "no-store",
+        credentials: isBff ? "same-origin" : "omit",
+        redirect: "error",
+      });
+      if (response.status !== 200) {
+        const data: unknown = await response.json().catch(() => null);
+        const code =
+          object(data) && object(data.error) && text(data.error.code)
+            ? data.error.code
+            : `HTTP_${response.status}`;
+        throw new ApiError(
+          response.status,
+          code,
+          `Rate API trả HTTP ${response.status}.`,
+        );
+      }
+      return parseRate(await response.json());
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(
+        0,
+        "NETWORK_OR_TIMEOUT",
+        "Mất kết nối hoặc hết thời gian chờ Rate API.",
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 }

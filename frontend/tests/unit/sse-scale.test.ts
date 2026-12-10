@@ -7,6 +7,11 @@ import {
   startFleetPolling,
 } from "../../src/features/fleet/FleetPage";
 import {
+  ALERT_REFRESH_DEBOUNCE_MS,
+  subscribeDebouncedAlertRefresh,
+} from "../../src/features/alerts/useRefresh";
+import { changes, invalidateAlerts } from "../../src/realtime/alerts";
+import {
   LIVE_WINDOW_MS,
   MAX_LIVE_BUFFER,
   updateLiveBuffer,
@@ -228,5 +233,42 @@ describe("SSE scale and frontend throttle resilience", () => {
     stop();
     await vi.advanceTimersByTimeAsync(FLEET_POLL_INTERVAL_MS * 2);
     expect(ticks).toBe(2);
+  });
+
+  it("debounces rapid alert SSE bursts into a single refresh tick", async () => {
+    vi.useFakeTimers();
+    const doc = {
+      visibilityState: "visible" as DocumentVisibilityState,
+      listeners: new Map<string, Set<EventListener>>(),
+      addEventListener(type: string, cb: EventListener) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        this.listeners.get(type)!.add(cb);
+      },
+      removeEventListener(type: string, cb: EventListener) {
+        this.listeners.get(type)?.delete(cb);
+      },
+    };
+    vi.stubGlobal("document", doc);
+    try {
+      let refreshes = 0;
+      const stop = subscribeDebouncedAlertRefresh(
+        () => {
+          refreshes++;
+        },
+        ALERT_REFRESH_DEBOUNCE_MS,
+        () => "visible",
+      );
+      for (let i = 0; i < 15; i++) {
+        invalidateAlerts();
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      expect(refreshes).toBe(0);
+      await vi.advanceTimersByTimeAsync(ALERT_REFRESH_DEBOUNCE_MS);
+      expect(refreshes).toBe(1);
+      expect(changes).toBeDefined();
+      stop();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -1,6 +1,7 @@
-"""Five frozen Control operations; no telemetry/rate/SSE endpoints are invented."""
+"""Simulator Control API operations including runtime sampling rate control."""
 
 import json
+import math
 import sqlite3
 import time
 from contextlib import asynccontextmanager
@@ -229,6 +230,63 @@ def create_app(settings: RuntimeSettings, *, engine=None, verifier=None, backgro
             command_handler(action),
             methods=["PUT" if action == "scenario" else "POST"],
         )
+
+    @app.get("/api/v1/simulator/rate")
+    def read_rate(request: Request):
+        principal(request)
+        return request.app.state.engine.get_rate()
+
+    @app.put("/api/v1/simulator/rate")
+    async def update_rate(request: Request):
+        user = await run_in_threadpool(principal, request)
+        key = request.headers.get("Idempotency-Key")
+        if key is not None and (
+            not key or len(key) > 128 or not key.isascii() or not key.isprintable()
+        ):
+            raise ControlError(422, "VALIDATION_FAILED")
+        if (
+            request.headers.get("content-type", "").split(";")[0].strip().lower()
+            != "application/json"
+        ):
+            raise ControlError(422, "VALIDATION_FAILED")
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > settings.max_control_body_bytes:
+                raise ControlError(422, "PAYLOAD_TOO_LARGE")
+        try:
+
+            def pairs(items):
+                result = {}
+                for k, v in items:
+                    if k in result:
+                        raise ValueError("Duplicate key")
+                    result[k] = v
+                return result
+
+            body = json.loads(raw, object_pairs_hook=pairs)
+        except (ValueError, UnicodeError):
+            raise ControlError(400, "MALFORMED_JSON") from None
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"rate_hz"}
+            or isinstance(body.get("rate_hz"), bool)
+            or not isinstance(body.get("rate_hz"), (int, float))
+            or not math.isfinite(body["rate_hz"])
+        ):
+            raise ControlError(422, "VALIDATION_FAILED")
+        try:
+            result = request.app.state.engine.set_rate(body["rate_hz"], user.subject)
+        except ValueError:
+            raise ControlError(422, "VALIDATION_FAILED") from None
+        log(
+            "sensor_rate_updated",
+            actor=user.subject,
+            rate_hz=result["rate_hz"],
+            request_id=request.state.request_id,
+            correlation_id=request.state.correlation_id,
+        )
+        return result
 
     @app.get("/health/live")
     def live(request: Request):
